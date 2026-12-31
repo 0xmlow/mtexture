@@ -57,10 +57,15 @@ function cleanGeometry(src, flipV) {
 
 const MAPS = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap', 'bumpMap', 'alphaMap', 'specularMap'];
 
+// A texture that never arrived still sits on its material, with nothing in it. It draws as
+// black or nothing, and the exporter stops dead on it.
+const empty = t => !t.isCompressedTexture && (!t.image || t.image.data === null || t.image.width === 0);
+
 // FBX arrives with Phong materials and textures stored upside down for its V-up UVs.
 // Converted here, "before", an untouched part and the exported file all agree.
 function cleanMaterial(m, flipV) {
   let out = m;
+  for (const [k, t] of Object.entries(m)) if (t?.isTexture && empty(t)) m[k] = null;
   if (m.isMeshPhongMaterial || m.isMeshLambertMaterial) {
     out = new THREE.MeshStandardMaterial({ metalness: 0, roughness: m.shininess > 0 ? Math.min(1, Math.sqrt(2 / (m.shininess + 2)) + 0.15) : 0.9 });
     out.name = m.name;

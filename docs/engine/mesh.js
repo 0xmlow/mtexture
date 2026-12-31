@@ -103,7 +103,8 @@ export function indexed(geo) {
   if (geo.index) return geo;
   const n = geo.attributes.position.count;
   const ats = [...Object.values(geo.attributes), ...Object.values(geo.morphAttributes).flat()];
-  const bits = ats.map(a => new Uint32Array(a.array.buffer, a.array.byteOffset, a.array.length));
+  // floats are compared as bits; bone numbers are whole already (and only two bytes wide)
+  const bits = ats.map(a => (a.array instanceof Float32Array ? new Uint32Array(a.array.buffer, a.array.byteOffset, a.array.length) : a.array));
   let cap = 1024; while (cap < n * 2) cap *= 2;
   const table = new Int32Array(cap).fill(-1), src = new Uint32Array(n), ix = new Uint32Array(n);
   let count = 0;

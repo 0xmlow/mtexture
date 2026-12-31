@@ -140,7 +140,7 @@ test('prepareModel repairs what loaders hand over', () => {
 });
 
 test('FBX textures and UVs turn over together, once per shared texture', () => {
-  const t = new THREE.Texture(); t.repeat.y = 2; t.offset.y = 0.25;
+  const t = new THREE.Texture({ width: 4, height: 4 }); t.repeat.y = 2; t.offset.y = 0.25;
   const g = new THREE.PlaneGeometry(), before = g.attributes.uv.getY(0) * 2 + 0.25, r = new THREE.Group();
   r.add(new THREE.Mesh(g, new THREE.MeshPhongMaterial({ map: t })), new THREE.Mesh(g, new THREE.MeshPhongMaterial({ map: t, name: 'other' })));
   const { root } = prepareModel(r, [], { flipV: true }), m = root.children[0], map = m.material.map;
@@ -190,4 +190,20 @@ test('the suggested projection', () => {
 test('output names', () => {
   assert.equal(outputStem('chair.v2.glb', 'a/b:c.jpg', 'drape'), 'chair.v2__wrapped-in__a_b_c__drape');
   assert.equal(outputStem('.glb', 'x.png', 'skin'), 'untitled__wrapped-in__x');
+});
+
+test('a skinned mesh with no index (every rigged FBX) opens', () => {
+  const g = new THREE.BoxGeometry(1, 1, 1).toNonIndexed(), n = g.attributes.position.count;
+  g.setAttribute('skinIndex', new THREE.BufferAttribute(new Uint16Array(n * 4), 4));
+  g.setAttribute('skinWeight', new THREE.BufferAttribute(new Float32Array(n * 4).map((v, i) => (i % 4 ? 0 : 1)), 4));
+  const m = new THREE.SkinnedMesh(g, new THREE.MeshStandardMaterial()), r = new THREE.Group(), b = new THREE.Bone();
+  r.add(m, b); r.updateMatrixWorld(true); m.bind(new THREE.Skeleton([b]));
+  prepareModel(r);
+  assert.equal(m.geometry.attributes.position.count, 24);
+  assert.ok(m.geometry.attributes.skinIndex.array instanceof Uint16Array);
+});
+
+test('a texture that never arrived is dropped', () => {
+  const m = new THREE.MeshPhongMaterial({ map: new THREE.Texture(), normalMap: new THREE.Texture() }), made = only(model(new THREE.BoxGeometry(), m)).material;
+  assert.equal(made.map, null); assert.equal(made.normalMap, null);
 });
