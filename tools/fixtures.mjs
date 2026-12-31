@@ -35,6 +35,21 @@ export const FIXTURES = {
     const q = r => new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, r)).toArray();
     return [rig, [new THREE.AnimationClip('bend', 1, [new THREE.QuaternionKeyframeTrack(b.uuid + '.quaternion', [0, 0.5, 1], [...q(0.9), ...q(1.2), ...q(0.9)])])]];
   },
+  // dense AND hard-edged: smoothing its corners used to flatten a strip along every edge
+  crate() { return [new THREE.Mesh(strip(new THREE.BoxGeometry(1, 1, 1, 16, 16, 16), 'uv'), grey())]; },
+  // ten posts, one mesh: the painting has to run along the row
+  copies() {
+    const m = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.2, 0.3, 2, 24, 4), grey(), 10), M = new THREE.Matrix4();
+    for (let i = 0; i < 10; i++) m.setMatrixAt(i, M.makeTranslation(i - 4.5, 0, 0).scale(new THREE.Vector3(i % 3 ? 1 : -1, 1, 1)));
+    return [m];
+  },
+  // a round hole cut by vertex alpha alone, with no texture to carry it
+  vertexalpha() {
+    const g = new THREE.PlaneGeometry(2, 2, 40, 40), n = g.attributes.position.count, c = new Float32Array(n * 4).fill(1);
+    for (let i = 0; i < n; i++) if (Math.hypot(g.attributes.position.getX(i), g.attributes.position.getY(i)) < 0.5) c[i * 4 + 3] = 0;
+    g.setAttribute('color', new THREE.BufferAttribute(c, 4));
+    return [new THREE.Mesh(g, grey({ vertexColors: true, alphaTest: 0.5, side: THREE.DoubleSide }))];
+  },
   // two parts stored lying down (Z up) with paper-thin double-sided geometry
   zup() {
     const r = new THREE.Group(); r.rotation.x = -Math.PI / 2;

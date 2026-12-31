@@ -46,7 +46,7 @@ export function makeAtlas(part) {
   const w = boxes.map((b, i) => (turned[i] ? b[3] - b[1] : b[2] - b[0])), h = boxes.map((b, i) => (turned[i] ? b[2] - b[0] : b[3] - b[1]));
   const order = boxes.map((_, i) => i).sort((a, b) => h[b] - h[a]);
   const pos = new Float32Array(boxes.length * 2);
-  const pad = Math.min(PAD, 0.25 / Math.sqrt(boxes.length));
+  let pad = Math.min(PAD, 0.25 / Math.sqrt(boxes.length));
   const fits = s => {
     let x = pad, y = pad, row = 0;
     for (const i of order) {
@@ -58,7 +58,10 @@ export function makeAtlas(part) {
     }
     return true;
   };
-  const big = Math.max(...boxes.map((_, i) => Math.max(w[i], h[i])), 1e-12);
+  let big = 1e-12;
+  for (let i = 0; i < boxes.length; i++) big = Math.max(big, w[i], h[i]);
+  // thousands of long splinters: the margins alone can fill the sheet
+  while (!fits(1e-6 / big)) pad /= 2;
   let lo = 0, hi = 1 / big;
   for (let k = 0; k < 24; k++) { const mid = (lo + hi) / 2; if (fits(mid)) lo = mid; else hi = mid; }
   fits(lo);
@@ -82,7 +85,7 @@ export function uvProblem(part) {
   let lo = Infinity, hi = -Infinity, area = 0;
   for (let i = 0; i < uv.length; i++) { if (uv[i] < lo) lo = uv[i]; if (uv[i] > hi) hi = uv[i]; }
   if (!Number.isFinite(lo + hi)) return 'nouv';
-  if (lo < -0.02 || hi > 1.02) return 'tiled';
+  if (lo < -0.005 || hi > 1.005) return 'tiled';
   for (let i = 0; i + 2 < index.length; i += 3) {
     const a = index[i] * 2, b = index[i + 1] * 2, c = index[i + 2] * 2;
     area += Math.abs((uv[b] - uv[a]) * (uv[c + 1] - uv[a + 1]) - (uv[c] - uv[a]) * (uv[b + 1] - uv[a + 1])) / 2;

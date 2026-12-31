@@ -136,6 +136,30 @@ export function indexed(geo) {
   return g;
 }
 
+// Takes one vertex from the mesh's own space to the model's. A rigged mesh has a different
+// answer for every vertex: "down" for a forearm is not "down" for the hips.
+export function vertexMatrix(obj, geo) {
+  const fixed = restMatrix(obj);
+  if (!obj.isSkinnedMesh || !geo.attributes.skinIndex || !geo.attributes.skinWeight) return () => fixed;
+  const si = geo.attributes.skinIndex, sw = geo.attributes.skinWeight, get = ['getX', 'getY', 'getZ', 'getW'];
+  const { bones, boneInverses } = obj.skeleton, M = new THREE.Matrix4();
+  const each = bones.map((b, i) => new THREE.Matrix4().multiplyMatrices(b.matrixWorld, boneInverses[i]));
+  const before = obj.matrixWorld.clone().multiply(obj.bindMatrixInverse);
+  return i => {
+    const e = M.elements.fill(0);
+    let sum = 0;
+    for (let j = 0; j < si.itemSize; j++) {
+      const w = sw[get[j]](i), b = each[si[get[j]](i)];
+      if (!w || !b) continue;
+      sum += w;
+      for (let k = 0; k < 16; k++) e[k] += b.elements[k] * w;
+    }
+    if (!sum) return fixed;
+    M.premultiply(before).multiply(obj.bindMatrix);
+    return Math.abs(M.determinant()) > 1e-30 ? M : fixed;
+  };
+}
+
 // Where every vertex really stands, in the space of the exported scene: skinned and
 // morphed meshes are posed, because a skinned mesh's own transform says nothing about
 // where its skeleton puts it.

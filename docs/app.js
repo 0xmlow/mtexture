@@ -35,7 +35,7 @@ const state = {
   partArt: new Map(),   // part index -> art id, or ORIGINAL
   part: null,           // the selected part
   wrapped: null, rest: null, report: null, draft: false, cache: null,
-  before: null, lastSave: null, modeChosen: false, suggested: null,
+  before: null, made: null, saves: {}, trouble: '', modeChosen: false, suggested: null,
 };
 const baker = new Baker(Stage.renderer);
 const artOf = id => state.arts.find(a => a.id === id);
@@ -45,12 +45,13 @@ const statusEl = $('status'), statusText = $('statusText');
 const errMsg = err => (err && err.message ? err.message : String(err));
 function setStatus(msg, kind = '') { statusEl.className = kind; statusText.textContent = msg; }
 function setSaved(prefix, res) {
-  setStatus(prefix + ' ', 'ok');
+  const trouble = state.trouble; state.trouble = '';
+  setStatus(`${trouble ? trouble + ' ' : ''}${prefix} `, trouble ? 'err' : 'ok');
   const a = document.createElement(res.url ? 'a' : 'button');
   a.className = 'path';
   a.textContent = res.label;
   if (res.url) { a.href = res.url; a.download = res.name; a.title = 'Download again'; }
-  else { a.title = 'Show in Finder'; a.onclick = () => P.reveal(res.path); }
+  else { a.title = `Show in Finder: ${res.path}`; a.onclick = () => P.reveal(res.path); }
   statusText.append(a);
 }
 function fail(err) {
@@ -94,6 +95,9 @@ function engineSettings() {
   };
 }
 
+// every clone of a rigged model carries its own bone texture
+const freeBones = root => root?.traverse(o => { if (o.isSkinnedMesh) o.skeleton.dispose(); });
+
 function dropWrapped() {
   const m = state.model;
   Stage.setMixer(null);
@@ -102,11 +106,10 @@ function dropWrapped() {
   state.wrapped.traverse(o => {
     if (!o.isMesh || o.userData.mtFlash) return;
     if (!m?.geos.has(o.geometry)) o.geometry.dispose();
-    if (m?.mats.has(o.material)) return;
-    for (const k of ['map', 'normalMap']) if (o.material[k]?.userData.mtOwned) { o.material[k].dispose(); }
-    o.material.dispose();
+    if (!m?.mats.has(o.material)) o.material.dispose(); // its textures belong to the art or the cache
   });
-  state.wrapped = state.rest = state.report = null;
+  for (const r of new Set([state.wrapped, state.rest])) freeBones(r);
+  state.wrapped = state.rest = state.report = state.made = null;
   Stage.invalidate();
 }
 
@@ -122,6 +125,8 @@ async function doWrap(full) {
   root.traverse(o => { if (o.isMesh) o.castShadow = o.receiveShadow = true; });
   state.rest = clips.length ? SkeletonUtils.clone(root) : root; // the pose that gets exported
   state.wrapped = root; state.report = report; state.draft = !full;
+  // What was made, written down now. By the time it is saved the controls may say something else.
+  state.made = { meta: meta(), stem: stem(), item: state.model.item, clips, normalize: S.normalize, size: S.size };
   Stage.scene.add(root);
   setCompare(comparing);
   if (clips.length) { const m = new THREE.AnimationMixer(root); m.clipAction(clips[0]).play(); Stage.setMixer(m); }
@@ -129,7 +134,10 @@ async function doWrap(full) {
   $('emptyState').hidden = true;
   report.ms = Math.round(performance.now() - t0);
   showReport();
-  if (full && !(P.desktop && S.autosave)) setStatus(P.desktop ? 'Wrapped. Spit it out to save the new file.' : 'Wrapped. Spit it out to download the new file.', 'ok');
+  if (full && !(P.desktop && S.autosave)) {
+    const trouble = state.trouble; state.trouble = '';
+    setStatus(`${trouble ? trouble + ' ' : ''}Wrapped. Spit it out to ${P.desktop ? 'save' : 'download'} the new file.`, trouble ? 'err' : 'ok');
+  }
   P.debug(`wrap|mode=${S.mode}|treat=${S.treatment}|tris=${report.tris}|baked=${report.baked}|notes=${[...report.notes].join(',')}|ms=${report.ms}`);
 }
 
@@ -146,22 +154,28 @@ function meta() {
     made: new Date().toISOString(),
   };
 }
-const exportBytes = () => exportGLB(state.rest, {
-  animations: state.model.animations, normalize: S.normalize, maxTextureSize: S.size, meta: meta(),
-});
+const exportBytes = () => {
+  const { clips, normalize, size, meta } = state.made;
+  return exportGLB(state.rest, { animations: clips, normalize, maxTextureSize: size, meta });
+};
 const stem = () => outputStem(state.model.item.name, artOf(state.art).name, S.treatment);
 
 async function saveGLB({ check = false } = {}) {
   if (!state.wrapped || state.draft) await doWrap(true);
   setStatus('Writing the file…', 'busy');
   await breathe();
-  const { bytes, lostClips } = await exportBytes();
-  if (check) P.debug('check|' + await (await import('./selfcheck.js')).selfcheck(state.rest, bytes));
-  const res = P.save(stem(), '.MTexture.glb', bytes, state.model.item, 'model/gltf-binary');
-  if (state.lastSave?.url) URL.revokeObjectURL(state.lastSave.url);
-  state.lastSave = res;
+  const made = state.made, rest = state.rest, { bytes, lostClips } = await exportBytes();
+  if (check) P.debug('check|' + await (await import('./selfcheck.js')).selfcheck(rest, bytes, made.normalize));
+  const res = keepSave('glb', P.save(made.stem, '.MTexture.glb', bytes, made.item, 'model/gltf-binary'));
   setSaved(`${P.desktop ? 'Saved' : 'Downloaded'} ${(bytes.byteLength / 1e6).toFixed(1)} MB${lostClips ? ' without its animation, which could not be converted' : ''}:`, res);
   P.send('test-done', res.path || res.label);
+}
+
+// the browser holds a download in memory until its address is given up
+function keepSave(kind, res) {
+  const old = state.saves[kind];
+  if (old?.url) setTimeout(() => URL.revokeObjectURL(old.url), 20000);
+  return (state.saves[kind] = res);
 }
 
 function showReport() {
@@ -178,14 +192,14 @@ async function takeModel(item, companions) {
   await breathe();
   const m = await loadModel(item, companions); // throws before anything on screen changes
   dropWrapped();
-  if (state.before) Stage.scene.remove(state.before);
+  if (state.before) { Stage.scene.remove(state.before); freeBones(state.before); }
   if (state.cache) state.cache.dispose();
   if (state.model) disposeModel(state.model);
   m.geos = new Set(); m.mats = new Set();
   m.root.traverse(o => { if (o.isMesh) { m.geos.add(o.geometry); m.mats.add(o.material); } });
   state.model = m;
   state.cache = new WrapCache(m.root);
-  state.partArt.clear(); state.part = null; past.length = future.length = 0;
+  state.partArt.clear(); state.part = null; past.length = future.length = 0; now = null;
   state.before = SkeletonUtils.clone(m.root);
   state.before.traverse(o => { if (o.isMesh) o.castShadow = o.receiveShadow = true; });
   Stage.scene.add(state.before);
@@ -229,7 +243,12 @@ const removeArt = a => serial(() => {
 });
 
 // images a .gltf names are its own textures, not art
-const ownImages = async item => {
+// (an FBX names them too, as plain text among its numbers)
+const ownImages = async (item, arts) => {
+  if (P.extOf(item.name) === '.fbx') {
+    const text = new TextDecoder('latin1').decode(await P.readBytes(item)).toLowerCase();
+    return new Set(arts.map(a => a.name.toLowerCase()).filter(n => text.includes(n)));
+  }
   try { return new Set((JSON.parse(new TextDecoder().decode(await P.readBytes(item))).images || []).map(im => decodeURIComponent((im.uri || '').split('/').pop()).toLowerCase())); }
   catch (err) { return new Set(); } // the loader will say what is wrong with it
 };
@@ -239,15 +258,17 @@ function intake(items, kind) {
     const models = items.filter(i => MODEL_EXTS.has(P.extOf(i.name))), model = models[models.length - 1];
     let arts = items.filter(i => ART_EXTS.has(P.extOf(i.name)));
     const companions = new Map(items.filter(i => i !== model).map(i => [i.name.toLowerCase(), i]));
-    if (model && P.extOf(model.name) === '.gltf') { const own = await ownImages(model); arts = arts.filter(a => !own.has(a.name.toLowerCase())); }
+    if (model && P.extOf(model.name) !== '.glb' && arts.length) { const own = await ownImages(model, arts); arts = arts.filter(a => !own.has(a.name.toLowerCase())); }
     if (model && P.extOf(model.name) === '.fbx' && kind === 'model') arts = []; // chosen in the model picker: its maps
     if (!model && !arts.length) throw new Error(`${items[0].name} is not something this app opens. Models: .glb, .gltf, .fbx. Art: .jpg, .png, .webp, .heic.`);
     const errors = [];
     if (model) try { await takeModel(model, companions); } catch (err) { errors.push(err); }
     for (const a of arts.slice(-MAX_ARTS)) try { await takeArt(a); } catch (err) { errors.push(err); }
     updateButtons();
-    if (errors.length) { fail(errors[0]); return; }
-    if (state.model && state.arts.length) { remember(); requestWrap(); }
+    if (errors.length) { fail(errors[0]); state.trouble = errMsg(errors[0]); }
+    // what did open still goes on screen: the preview must never lag behind the names beside it
+    if (state.model && state.arts.length) { if (errors.length < items.length) { remember(); requestWrap(); } }
+    else if (errors.length) state.trouble = '';
     else setStatus(state.model ? 'Model open. Now add your art.' : 'Art open. Now add a 3D model.');
   }).catch(fail);
 }
@@ -417,8 +438,8 @@ $('placeReset').onclick = () => { Object.assign(S, { tiles: 1, rotate: 0, offset
 for (const id of ['keep', 'bake', 'normalize', 'autosave']) $(id).addEventListener('change', () => { S[id] = $(id).checked; if (id !== 'autosave') changed(); });
 $('exportBtn').onclick = () => { if (wanted) wanted = 'save'; else serial(() => saveGLB()).catch(fail); };
 $('shotBtn').onclick = () => serial(async () => {
-  const name = state.arts.length ? stem() : state.model.item.name.replace(/\.[^.]+$/, '');
-  setSaved('Picture saved:', P.save(name, '.png', await Stage.snapshot(), state.model.item, 'image/png'));
+  const name = state.made ? state.made.stem : state.model.item.name.replace(/\.[^.]+$/, '');
+  setSaved('Picture saved:', keepSave('png', P.save(name, '.png', await Stage.snapshot(), state.model.item, 'image/png')));
 }).catch(fail);
 
 for (const [id, kind] of [['modelSlot', 'model'], ['artSlot', 'art']]) {
@@ -489,8 +510,10 @@ function applyJob(j) {
 if (P.cli) {
   P.cli.onTest(({ modelPath, artPath, mode, treatment, opts }) => serial(async () => {
     applyJob({ projection: mode, treatment, ...opts });
+    state.partArt.clear();
     if (state.model?.item.path !== modelPath) await takeModel(P.itemFromPath(modelPath));
     if (state.arts[0]?.item.path !== artPath) await takeArt(P.itemFromPath(artPath));
+    for (const i of opts?.original || []) state.partArt.set(i, ORIGINAL);
     await doWrap(true);
     await saveGLB({ check: true });
   }).catch(fail));

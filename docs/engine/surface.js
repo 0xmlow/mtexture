@@ -22,7 +22,7 @@ export function resolveFinish(finish, treatment) {
 
 // The original material, flattened to the bits a PBR export can carry.
 export function originalSurface(m) {
-  const cut = m.alphaTest > 0 ? m.alphaTest : (m.transparent && m.opacity >= 1 && m.map ? 0.5 : 0);
+  const cut = m.alphaTest > 0 ? m.alphaTest : (m.transparent && m.opacity >= 1 && (m.map || m.vertexColors) ? 0.5 : 0);
   return {
     map: m.map || null, color: m.color ? m.color.clone() : new THREE.Color(1, 1, 1),
     opacity: m.opacity ?? 1, cut, vertexColors: !!m.vertexColors,

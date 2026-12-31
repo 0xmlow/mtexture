@@ -5,12 +5,13 @@ import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { drape, cords, dissolveGeometry, bakeDissolveTexture } from './wraplab.js';
 import { modelFrame, project, placement, placed, regions } from './project.js';
 import { makeAtlas, uvProblem } from './atlas.js';
-import { fromCorners, worldPositions, worldNormals, restMatrix, triCount } from './mesh.js';
+import { fromCorners, worldPositions, worldNormals, restMatrix, vertexMatrix, triCount } from './mesh.js';
 import { makeSurface, originalSurface, resolveFinish, impastoNormal } from './surface.js';
 
 export const NOTES = {
   nouv: 'Some parts have no UVs of their own, so Native used Box there.',
-  atlas: 'Some parts had no clean UV layout to bake into, so they got a fresh one.',
+  shards: 'This model is in thousands of loose pieces. Box keeps more detail on it than Triplanar.',
+  impasto: "Impasto takes the place of the model's own bumps.",
   noview: 'View needs an aim. Turn the model to the angle you want, then press Aim from here.',
 };
 
@@ -37,9 +38,15 @@ function impastoOf(art, anisotropy) {
 export class WrapCache {
   constructor(base) { this.base = base; this.key = null; this.parts = new Map(); this.frame = null; this.clones = new Map(); }
   dispose() {
-    for (const p of this.parts.values()) p.bakes?.forEach(b => b.geo.dispose());
+    this.empty();
     for (const t of this.clones.values()) t.dispose();
-    this.parts.clear(); this.clones.clear();
+    this.clones.clear();
+  }
+  // Only what the graphics card has seen needs releasing. The other geometry kept here is
+  // copied by share() before it is ever drawn.
+  empty() {
+    for (const p of this.parts.values()) { p.bakes.forEach(b => b.geo.dispose()); p.paint?.map.dispose(); p.paint?.bump?.dispose(); }
+    this.parts.clear();
   }
   // the same map read through another UV set (glTF allows one per texture)
   onChannel(tex, ch) {
@@ -97,19 +104,20 @@ function layoutOf(part, baker, stackedOk) {
     }
   }
   if (part.own && (stackedOk || !part.own.stacked)) return part.own;
-  return (part.fresh ||= layout(makeAtlas(part).uv, true));
+  if (!part.fresh) { const a = makeAtlas(part); part.fresh = Object.assign(layout(a.uv, true), { charts: a.charts }); }
+  return part.fresh;
 }
 const UNIT = { center: new THREE.Vector3(), size: new THREE.Vector3(1, 1, 1), L: 1 };
 
-function bakeGeometry(part, layout, pr) {
+function bakeGeometry(part, layout, pr, channel) {
   const g = new THREE.BufferGeometry(), n = part.index.length, set = (k, a, s) => g.setAttribute(k, new THREE.BufferAttribute(a, s));
   g.setAttribute('position', layout.position.clone());
   set('proj', pr.uv, 2);
   if (pr.tri) { set('pX', pr.tri.pX, 2); set('pY', pr.tri.pY, 2); set('pZ', pr.tri.pZ, 2); set('tw', pr.tri.w, 3); }
-  const ouv = new Float32Array(n * 2), ocol = new Float32Array(n * 4).fill(1), col = part.geo.attributes.color;
+  const ouv = new Float32Array(n * 2), ocol = new Float32Array(n * 4).fill(1), col = part.geo.attributes.color, own = part.geo.attributes['uv' + (channel || '')]?.array;
   for (let i = 0; i < n; i++) {
     const k = part.index[i];
-    if (part.uv) { ouv[i * 2] = part.uv[k * 2]; ouv[i * 2 + 1] = part.uv[k * 2 + 1]; }
+    if (own) { ouv[i * 2] = own[k * 2]; ouv[i * 2 + 1] = own[k * 2 + 1]; }
     if (col) for (let j = 0; j < col.itemSize; j++) ocol[i * 4 + j] = col.array[k * col.itemSize + j];
   }
   set('ouv', ouv, 2); set('ocol', ocol, 4);
@@ -118,7 +126,7 @@ function bakeGeometry(part, layout, pr) {
 
 // base: a prepared model. s: the settings, plus { place, partArt, artIndex }.
 export function wrapModel({ base, renderer, baker, arts, s, cache, preview = false, animated = false }) {
-  const report = { notes: new Set(), baked: 0, parts: 0, tris: 0 };
+  const report = { notes: new Set(), baked: 0, fresh: 0, parts: 0, tris: 0 };
   const root = SkeletonUtils.clone(base);
   root.updateMatrixWorld(true);
   const aniso = renderer.capabilities.getMaxAnisotropy();
@@ -130,8 +138,7 @@ export function wrapModel({ base, renderer, baker, arts, s, cache, preview = fal
 
   const tkey = s.treatment === 'skin' ? 'skin' : `${s.treatment}|${s.amount}`;
   if (cache.key !== tkey) {
-    for (const p of cache.parts.values()) p.bakes.forEach(b => b.geo.dispose());
-    cache.parts.clear(); cache.key = tkey;
+    cache.empty(); cache.key = tkey;
   }
   const budget = Math.max(4000, Math.min(200000, 1.2e6 / meshes.length));
   const partOf = (i, obj) => {
@@ -140,7 +147,7 @@ export function wrapModel({ base, renderer, baker, arts, s, cache, preview = fal
     if (s.treatment !== 'skin') {
       const M = restMatrix(obj);
       geo = geo.clone();
-      geo = s.treatment === 'drape' ? drape(geo, s.amount, frame.L / (M.getMaxScaleOnAxis() || 1), budget) : dissolveGeometry(geo, s.amount, M, frame, budget);
+      geo = s.treatment === 'drape' ? drape(geo, s.amount, frame.L / (M.getMaxScaleOnAxis() || 1), budget) : dissolveGeometry(geo, s.amount, M, frame, budget, g => vertexMatrix(obj, g));
     }
     const part = makePart(obj, geo);
     cache.parts.set(i, part);
@@ -163,61 +170,72 @@ export function wrapModel({ base, renderer, baker, arts, s, cache, preview = fal
     const artTex = dissolving ? dissolveTexOf(art, aniso) : art.tex;
     const popts = { mode: s.mode, axis: s.axis, fit: s.fit, aspect: art.aspect, view: s.view };
     const pkey = [s.mode, s.axis, s.fit, art.aspect.toFixed(4), s.mode === 'view' && s.view ? s.view.matrix.elements.join() : ''].join('|');
-    const place = placement(s.place, art.aspect), cutout = orig.cut > 0 && !!orig.map;
+    const place = placement(s.place, art.aspect), cutout = orig.cut > 0 && (!!orig.map || orig.vertexColors && part.geo.attributes.color?.itemSize === 4);
     const baking = s.bake && s.mode !== 'native' || s.mode === 'triplanar' || mixing || cutout;
     if (s.mode === 'native' && !part.uv) report.notes.add('nouv');
 
     // the model's own maps keep reading its own UVs, moved to a second set when the
     // painting needs the first
-    const relief = s.keep ? { ...orig } : null, wear = orig;
-    const kept = [relief?.normalMap, relief?.aoMap, s.finish === 'original' && (orig.roughnessMap || orig.metalnessMap)].filter(Boolean);
-    const from = kept.length && part.uv ? kept[0].channel : 0;
-    const usable = t => (t && part.uv && t.channel === from ? t : null);
+    const relief = s.keep ? { ...orig } : null;
+    if (relief?.normalMap && s.impasto > 0) { relief.normalMap = null; report.notes.add('impasto'); } // one normal map per material
+    const uvOf = t => 'uv' + (t.channel || '');
+    const kept = [relief?.normalMap, relief?.aoMap, ...(s.finish === 'original' ? [orig.roughnessMap, orig.metalnessMap] : [])].filter(t => t && part.geo.attributes[uvOf(t)]);
+    const from = [...new Set(kept.map(t => t.channel))].slice(0, 3);
+    const moved = new Map(from.map((c, k) => [c, k + 1])), carry = Object.fromEntries(from.map((c, k) => ['uv' + (k + 1), 'uv' + (c || '')]));
+    let to = moved; // which set each kept map ends up reading
 
-    let geo, map, canvas = null, second = null; // second: the UV set the original maps read
+    let geo, map, canvas = null, inPlace = false; // inPlace: painted into the model's own layout
     const alpha = dissolving || cutout;
     if (baking) {
       const layout = layoutOf(part, baker, s.mode === 'native');
-      if (layout.fresh) report.notes.add('atlas');
-      const { geo: bg, tri } = keep2(part.bakes, pkey + layout.fresh, () => { const pr = project(part, frame, popts); return { geo: bakeGeometry(part, layout, pr), tri: !!pr.tri }; });
+      if (layout.fresh) report.fresh++;
+      const { geo: bg, tri } = keep2(part.bakes, pkey + layout.fresh, () => { const pr = project(part, frame, popts); return { geo: bakeGeometry(part, layout, pr, orig.map?.channel), tri: !!pr.tri }; });
       const size = Math.max(64, Math.min(sheet, pow2(sheet * Math.sqrt(part.area / total) * 1.15)));
-      canvas = baker.bake(bg, {
-        size, art: artTex, place, triplanar: tri, alpha, blend: s.blend, mix: s.mix,
-        orig: mixing || cutout ? orig : null,
-      });
-      map = canvasTexture(canvas, { mime: alpha ? 'image/png' : 'image/jpeg', anisotropy: aniso });
-      map.userData.mtOwned = true;       // made for this wrap only: disposed with it
-      map.wrapS = map.wrapT = THREE.ClampToEdgeWrapping;
+      // a new finish or relief does not change the paint, and painting is the slow part
+      const key = [pkey, layout.fresh, size, art.tex.uuid, dissolving, place.elements.join(), s.blend, s.mix, alpha].join('|');
+      if (part.paint?.key !== key) {
+        part.paint?.map.dispose(); part.paint?.bump?.dispose();
+        const sheetOf = baker.bake(bg, {
+          size, art: artTex, place, triplanar: tri, alpha, blend: s.blend, mix: s.mix,
+          orig: mixing || cutout ? orig : null,
+        });
+        const t = canvasTexture(sheetOf, { mime: alpha ? 'image/png' : 'image/jpeg', anisotropy: aniso });
+        t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+        part.paint = { key, canvas: sheetOf, map: t, bump: null };
+      }
+      ({ canvas, map } = part.paint);
       report.baked++;
       if (layout.fresh) {
-        geo = (part.atlasGeo ||= fromCorners(part.geo, layout.corners, { drop: ['color', 'tangent'], carry: { uv1: 'uv' + (from || '') } }));
-        second = 1;
-      } else { geo = part.geo; second = from; }
+        const k = from.join();
+        if (part.atlasGeo?.key !== k) part.atlasGeo = { key: k, geo: fromCorners(part.geo, layout.corners, { drop: ['color', 'tangent'], carry }) };
+        geo = part.atlasGeo.geo;
+        if (layout.charts > 8000) report.notes.add('shards');
+      } else { geo = part.geo; inPlace = true; to = new Map(from.map(c => [c, c])); }
     } else {
-      const shape = keep2(part.shapes, pkey + '|' + from, () => {
+      const shape = keep2(part.shapes, pkey + '|' + from.join(), () => {
         const pr = project(part, frame, popts);
-        const g = fromCorners(part.geo, pr.uv, { drop: ['color', 'tangent'], carry: { uv1: 'uv' + (from || '') } });
+        const g = fromCorners(part.geo, pr.uv, { drop: ['color', 'tangent'], carry });
         return { mesh: g, raw: g.attributes.uv.array };
       });
-      geo = shape.mesh; map = artTex; second = 1;
+      geo = shape.mesh; map = artTex;
       geo = share(geo);
       geo.setAttribute('uv', new THREE.BufferAttribute(placed(shape.raw, place), 2));
     }
-    if (geo === part.geo || geo === part.atlasGeo) geo = share(geo);
+    if (geo === part.geo || geo === part.atlasGeo?.geo) geo = share(geo);
     // COLOR_0 multiplies the base colour in every glTF viewer whether the material asks
     // or not, so leaving it in tints the painting everywhere except this preview
     geo.deleteAttribute('color');
-    const carried = kept.length > 0 && !!part.uv, tangents = geo.attributes.tangent && s.treatment === 'skin' && second === 0 && relief?.normalMap && !(s.impasto > 0);
-    const hadTangents = !!part.geo.attributes.tangent;
+    const tangents = geo.attributes.tangent && s.treatment === 'skin' && inPlace && relief?.normalMap && !relief.normalMap.channel;
+    const hadTangents = !!part.geo.attributes.tangent, wanted = new Set(to.values());
     if (!tangents) geo.deleteAttribute('tangent');
-    for (const k of ['uv1', 'uv2', 'uv3']) if (!(carried && second > 0 && k === 'uv' + second)) geo.deleteAttribute(k);
+    for (const k of [1, 2, 3]) if (!wanted.has(k)) geo.deleteAttribute('uv' + k);
 
     let normalMap = null;
     if (s.impasto > 0) {
-      if (canvas) { normalMap = canvasTexture(impastoNormal(canvas), { srgb: false, anisotropy: aniso }); normalMap.userData.mtOwned = true; }
+      if (canvas) normalMap = part.paint.bump ||= canvasTexture(impastoNormal(canvas), { srgb: false, anisotropy: aniso });
       else normalMap = impastoOf(art, aniso);
     }
-    const at = t => (usable(t) ? cache.onChannel(t, second) : null);
+    const at = t => (kept.includes(t) && to.has(t.channel) ? cache.onChannel(t, to.get(t.channel)) : null);
     if (relief) {
       relief.normalMap = at(orig.normalMap); relief.aoMap = at(orig.aoMap);
       // without tangents three derives them from v-down UVs, which turns green over
@@ -225,7 +243,7 @@ export function wrapModel({ base, renderer, baker, arts, s, cache, preview = fal
     }
     const spec = {
       finish: resolveFinish(s.finish, s.treatment), map, orig, relief, alpha, normalMap, normalStrength: s.impasto * 1.6,
-      wear: { roughnessMap: at(wear.roughnessMap), metalnessMap: at(wear.metalnessMap) },
+      wear: { roughnessMap: at(orig.roughnessMap), metalnessMap: at(orig.metalnessMap) },
     };
     // parts that would get identical materials share one: fewer programs, smaller files
     const plain = !canvas && !kept.length && spec.finish !== 'original', skey = `${art.tex.uuid}|${orig.side}`;

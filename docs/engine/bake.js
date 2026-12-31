@@ -58,26 +58,29 @@ const FRAG = /* glsl */`
 #else
     vec4 a = texture2D(art, vP);
 #endif
-    vec3 c = a.rgb;
+    vec3 c = toSRGB(a.rgb);
     float solid = step(0.5, a.a);
 #ifdef ORIG
     vec4 o = origColor * vC;
   #ifdef ORIG_MAP
     o *= texture2D(orig, vO);
   #endif
+    // mixed the way a paint program does it, on the numbers the eye sees: in linear light a
+    // fifth of white is enough to turn a dark painting to milk
+    vec3 os = toSRGB(o.rgb);
   #if BLEND == 1
-    vec3 b = o.rgb * c * 1.6;
+    vec3 b = min(os * 1.25, 1.0) * c; // lifted, or a stain on a dark original goes to black
   #elif BLEND == 2
-    vec3 b = mix(2.0 * o.rgb * c, 1.0 - 2.0 * (1.0 - o.rgb) * (1.0 - c), step(0.5, o.rgb));
+    vec3 b = mix(2.0 * os * c, 1.0 - 2.0 * (1.0 - os) * (1.0 - c), step(0.5, os));
   #else
     vec3 b = c;
   #endif
-    c = mix(o.rgb, b, mixAmt);
+    c = mix(os, b, mixAmt);
     solid *= step(cut, o.a); // a leaf card keeps its leaf shape
 #endif
     // alpha carries coverage AND the cut-out: covered texels are 1 or 0.6, empty ones 0,
     // so dilation can tell them apart and the cut-out survives it
-    gl_FragColor = vec4(toSRGB(c), mix(0.6, 1.0, solid));
+    gl_FragColor = vec4(c, mix(0.6, 1.0, solid));
   }`;
 
 const QUAD_VERT = /* glsl */`

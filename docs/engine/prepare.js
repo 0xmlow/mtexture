@@ -90,10 +90,10 @@ function cleanMaterial(m, flipV) {
 // A mesh with several materials becomes one mesh per material, each its own part.
 function splitByMaterial(mesh) {
   const mats = mesh.material, geo = mesh.geometry;
-  if (!Array.isArray(mats)) return;
+  if (!Array.isArray(mats)) return [];
   const used = geo.groups.filter(g => mats[g.materialIndex] && g.count > 0);
   const ids = [...new Set(used.map(g => g.materialIndex))];
-  if (ids.length < 2 || geo.morphAttributes.position) { mesh.material = mats[ids[0] ?? 0] || new THREE.MeshStandardMaterial(); geo.groups = []; return; }
+  if (ids.length < 2) { mesh.material = mats[ids[0] ?? 0] || new THREE.MeshStandardMaterial(); geo.groups = []; return []; }
   const ix = geo.index.array;
   const make = id => {
     const runs = used.filter(g => g.materialIndex === id).map(g => ix.subarray(g.start, Math.min(ix.length, g.start + g.count)));
@@ -104,24 +104,64 @@ function splitByMaterial(mesh) {
     // keep only the vertices this material uses
     const map = new Map(), order = [];
     const out = all.map(v => { let k = map.get(v); if (k === undefined) { k = order.length; map.set(v, k); order.push(v); } return k; });
-    for (const [k, at] of Object.entries(geo.attributes)) {
+    const gather = at => {
       const m = at.itemSize, a = new at.array.constructor(order.length * m);
       order.forEach((v, i) => { for (let j = 0; j < m; j++) a[i * m + j] = at.array[v * m + j]; });
-      g.setAttribute(k, new THREE.BufferAttribute(a, m));
-    }
+      return Object.assign(new THREE.BufferAttribute(a, m), { name: at.name });
+    };
+    for (const [k, at] of Object.entries(geo.attributes)) g.setAttribute(k, gather(at));
+    for (const [k, l] of Object.entries(geo.morphAttributes)) g.morphAttributes[k] = l.map(gather);
+    g.morphTargetsRelative = geo.morphTargetsRelative;
     g.setIndex(new THREE.BufferAttribute(out, 1));
     return g;
   };
   // the first material stays on the original mesh, so animations still find it
   const rest = ids.slice(1).map(id => {
     const g = make(id), m = mesh.isSkinnedMesh ? new THREE.SkinnedMesh(g, mats[id]) : new THREE.Mesh(g, mats[id]);
-    m.name = (mesh.name || 'part') + '_' + (mats[id].name || id);
+    m.name = THREE.PropertyBinding.sanitizeNodeName((mesh.name || 'part') + '_' + (mats[id].name || id));
+    if (mesh.morphTargetInfluences) { m.morphTargetInfluences = [...mesh.morphTargetInfluences]; m.morphTargetDictionary = { ...mesh.morphTargetDictionary }; }
     if (mesh.isSkinnedMesh) { m.bindMode = mesh.bindMode; m.bind(mesh.skeleton, mesh.bindMatrix); }
     return m;
   });
   mesh.geometry = make(ids[0]);
   mesh.material = mats[ids[0]];
   rest.forEach(m => mesh.add(m));
+  return rest;
+}
+
+// Copies placed by EXT_mesh_gpu_instancing become one ordinary mesh. The painting has to run
+// across all of them, and one shared set of UVs can only ever repeat the same patch.
+function expand(mesh) {
+  const src = mesh.geometry, n = src.attributes.position.count, N = mesh.count, ix = src.index.array;
+  if (n * N > 4e6) throw new Error(`One part of this model repeats ${N.toLocaleString('en')} times, which is too much to paint. Export it with fewer copies.`);
+  const g = new THREE.BufferGeometry(), M = new THREE.Matrix4(), R = new THREE.Matrix3(), v = new THREE.Vector3();
+  for (const [k, at] of Object.entries(src.attributes)) {
+    const a = new at.array.constructor(at.array.length * N);
+    for (let c = 0; c < N; c++) a.set(at.array, c * at.array.length);
+    g.setAttribute(k, new THREE.BufferAttribute(a, at.itemSize));
+  }
+  const out = new Uint32Array(ix.length * N), { position, normal, tangent } = g.attributes;
+  for (let c = 0; c < N; c++) {
+    mesh.getMatrixAt(c, M); R.getNormalMatrix(M);
+    const flip = M.determinant() < 0;
+    for (let i = c * n; i < (c + 1) * n; i++) {
+      v.fromBufferAttribute(position, i).applyMatrix4(M); position.setXYZ(i, v.x, v.y, v.z);
+      v.fromBufferAttribute(normal, i).applyMatrix3(R).normalize(); normal.setXYZ(i, v.x, v.y, v.z);
+      if (tangent) { v.set(tangent.getX(i), tangent.getY(i), tangent.getZ(i)).transformDirection(M); tangent.setXYZ(i, v.x, v.y, v.z); }
+    }
+    for (let i = 0; i < ix.length; i += 3) {
+      const o = c * ix.length + i;
+      out[o] = ix[i] + c * n; out[o + 1] = ix[i + (flip ? 2 : 1)] + c * n; out[o + 2] = ix[i + (flip ? 1 : 2)] + c * n;
+    }
+    for (const x of src.groups) g.addGroup(x.start + c * ix.length, x.count, x.materialIndex);
+  }
+  g.setIndex(new THREE.BufferAttribute(out, 1));
+  const one = new THREE.Mesh(g, mesh.material);
+  one.name = mesh.name; one.userData = mesh.userData;
+  mesh.updateMatrix(); mesh.matrix.decompose(one.position, one.quaternion, one.scale);
+  if (mesh.children.length) one.add(...mesh.children);
+  mesh.parent.add(one); mesh.removeFromParent(); mesh.dispose();
+  return one;
 }
 
 // Returns { root, parts }. Throws when there is nothing to paint.
@@ -134,7 +174,8 @@ export function prepareModel(root, animations = [], { flipV = false } = {}) {
     const fix = m => { if (!m) m = new THREE.MeshStandardMaterial(); if (!mats.has(m)) mats.set(m, cleanMaterial(m, flipV)); return mats.get(m); };
     o.material = Array.isArray(o.material) ? o.material.map(fix) : fix(o.material);
   }
-  meshes.forEach(splitByMaterial);
+  const split = new Map();
+  meshes.forEach((m, i) => { if (m.isInstancedMesh) m = meshes[i] = expand(m); const more = splitByMaterial(m); if (more.length) split.set(m, more); });
   let tris = 0, parts = 0;
   root.traverse(o => { if (o.isMesh && o.geometry?.index) { tris += o.geometry.index.count / 3; parts++; } });
   if (!parts || tris < 1) throw new Error('There is no surface in this file to paint, only bones, lights or empty groups.');
@@ -146,6 +187,11 @@ export function prepareModel(root, animations = [], { flipV = false } = {}) {
   for (const clip of animations) for (const t of clip.tracks) {
     const dot = t.name.lastIndexOf('.'), id = t.name.slice(0, dot);
     if (byId.has(id)) t.name = byId.get(id) + t.name.slice(dot);
+  }
+  // a face split into skin, eyes and lips still has to smile all at once
+  for (const [m, more] of split) for (const clip of animations) for (const t of [...clip.tracks]) {
+    if (!t.name.startsWith(m.name + '.morphTargetInfluences')) continue;
+    for (const o of more) { const c = t.clone(); c.name = o.name + t.name.slice(m.name.length); clip.tracks.push(c); }
   }
   root.updateMatrixWorld(true);
   return { root, parts, tris };

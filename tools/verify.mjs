@@ -40,6 +40,7 @@ const ALL = {
   dissolve:    ['native', 'dissolve', {}],
   dissolvetri: ['triplanar', 'dissolve', {}],
   normalize:   ['planar', 'skin', { normalize: true, size: 1024 }],
+  original:    ['box', 'skin', { original: [0] }],
 };
 const want = process.env.CASES?.split(',');
 const cases = Object.entries(ALL).filter(([k]) => !want || want.includes(k));
@@ -47,9 +48,47 @@ const cases = Object.entries(ALL).filter(([k]) => !want || want.includes(k));
 const EXTENSIONS = new Set(['KHR_materials_clearcoat', 'KHR_materials_sheen', 'KHR_materials_specular', 'KHR_materials_ior', 'KHR_texture_transform', 'KHR_materials_emissive_strength', 'KHR_materials_unlit', 'KHR_mesh_quantization', 'EXT_mesh_gpu_instancing', 'EXT_texture_webp']);
 const SIZE = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 };
 
+// The share of the surface whose triangles collapse to a line in UV space: paint smeared to streaks.
+function flatTriangles(p, floats, ints) {
+  const P = floats(p.attributes.POSITION), U = floats(p.attributes.TEXCOORD_0), ix = p.indices === undefined ? P.map((_, i) => i).slice(0, P.length / 3) : ints(p.indices);
+  let all = 0, flat = 0;
+  for (let i = 0; i + 2 < ix.length; i += 3) {
+    const [a, b, c] = [ix[i], ix[i + 1], ix[i + 2]], d = (k, v) => P[v * 3 + k] - P[a * 3 + k];
+    const area = Math.hypot(d(1, b) * d(2, c) - d(2, b) * d(1, c), d(2, b) * d(0, c) - d(0, b) * d(2, c), d(0, b) * d(1, c) - d(1, b) * d(0, c));
+    const uv = Math.abs((U[b * 2] - U[a * 2]) * (U[c * 2 + 1] - U[a * 2 + 1]) - (U[c * 2] - U[a * 2]) * (U[b * 2 + 1] - U[a * 2 + 1]));
+    all += area;
+    if (uv === 0) flat += area;
+  }
+  return all ? flat / all : 0;
+}
+// The box round the whole scene, from the file's own numbers. Rigged files are posed by their
+// bones, so they are left to the picture check.
+function extent(j) {
+  if (j.skins) return null;
+  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+  const mul = (a, b) => Array.from({ length: 16 }, (_, i) => [0, 1, 2, 3].reduce((s, k) => s + a[k * 4 + i % 4] * b[(i >> 2) * 4 + k], 0));
+  const local = n => {
+    if (n.matrix) return n.matrix;
+    const [x, y, z, w] = n.rotation || [0, 0, 0, 1], [a, b, c] = n.scale || [1, 1, 1], [p, q, r] = n.translation || [0, 0, 0];
+    return [(1 - 2 * (y * y + z * z)) * a, 2 * (x * y + z * w) * a, 2 * (x * z - y * w) * a, 0, 2 * (x * y - z * w) * b, (1 - 2 * (x * x + z * z)) * b, 2 * (y * z + x * w) * b, 0, 2 * (x * z + y * w) * c, 2 * (y * z - x * w) * c, (1 - 2 * (x * x + y * y)) * c, 0, p, q, r, 1];
+  };
+  const visit = (i, up) => {
+    const n = j.nodes[i], m = mul(up, local(n));
+    if (n.mesh !== undefined) for (const pr of j.meshes[n.mesh].primitives) {
+      const a = j.accessors[pr.attributes.POSITION], loose = m.some((v, k) => k < 12 && k % 4 < 3 && k % 5 && Math.abs(v) > 1e-6);
+      if (loose) { min.loose = true; continue; } // turned: its corner box would overstate it
+      for (let c = 0; c < 8; c++) { const v = [0, 1, 2].map(k => (c >> k & 1 ? a.max : a.min)[k]); for (let k = 0; k < 3; k++) { const x = m[k] * v[0] + m[4 + k] * v[1] + m[8 + k] * v[2] + m[12 + k]; min[k] = Math.min(min[k], x); max[k] = Math.max(max[k], x); } }
+    }
+    for (const c of n.children || []) visit(c, m);
+  };
+  for (const i of j.scenes[j.scene || 0].nodes) visit(i, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  return min.loose || !Number.isFinite(min[0]) ? null : { min, size: max.map((v, k) => v - min[k]) };
+}
+
 function inspect(file, treatment, opts) {
   const b = fs.readFileSync(file), len = b.readUInt32LE(12), j = JSON.parse(b.subarray(20, 20 + len)), bin = b.subarray(28 + len), bad = [];
   const floats = i => { const a = j.accessors[i], v = j.bufferViews[a.bufferView], n = a.count * SIZE[a.type], o = (v.byteOffset || 0) + (a.byteOffset || 0); return Array.from({ length: n }, (_, k) => bin.readFloatLE(o + k * 4)); };
+  const ints = i => { const a = j.accessors[i], v = j.bufferViews[a.bufferView], o = (v.byteOffset || 0) + (a.byteOffset || 0), w = { 5121: 1, 5123: 2, 5125: 4 }[a.componentType]; return Array.from({ length: a.count }, (_, k) => bin.readUIntLE(o + k * w, w)); };
   const verts = new Map();
   for (const m of j.meshes) for (const p of m.primitives) {
     const mat = j.materials[p.material], ours = mat?.name?.startsWith('MTexture_') && mat.name !== 'MTexture_cord', at = p.attributes;
@@ -59,16 +98,20 @@ function inspect(file, treatment, opts) {
     const tex = mat.pbrMetallicRoughness, used = [tex?.baseColorTexture, tex?.metallicRoughnessTexture, mat.normalTexture, mat.occlusionTexture].filter(Boolean);
     if (!tex?.baseColorTexture) bad.push('no painting');
     for (const t of used) if (at['TEXCOORD_' + (t.texCoord || 0)] === undefined) bad.push('a map reads UVs that are not there');
+    if (treatment === 'skin' && !opts.normalize) { const n = flatTriangles(p, floats, ints); if (n > 0.02) bad.push(`${(n * 100).toFixed(0)}% of the surface has no painting to show`); }
     if (at.TEXCOORD_1 !== undefined && !used.some(t => t.texCoord === 1)) bad.push('unused UV set');
     if (treatment === 'dissolve' && mat.alphaMode !== 'MASK') bad.push('dissolve lost its holes');
     for (const k of ['POSITION', 'TEXCOORD_0']) if (at[k] !== undefined && !verts.has(at[k])) { verts.set(at[k], 1); if (floats(at[k]).some(x => !Number.isFinite(x))) bad.push(k + ' has bad numbers'); }
   }
   for (const e of j.extensionsUsed || []) if (!EXTENSIONS.has(e)) bad.push('unexpected extension ' + e);
   if (b.length !== b.readUInt32LE(8)) bad.push('truncated');
-  const top = j.nodes[j.scenes[j.scene || 0].nodes[0]];
-  if (!JSON.stringify(j.scenes) && !top) bad.push('empty scene');
+  if (!j.scenes?.[j.scene || 0]?.nodes?.length) bad.push('empty scene');
   if (!j.nodes.some(n => n.extras?.mtexture)) bad.push('no record of how it was made');
-  if (opts.normalize && !j.nodes.some(n => n.name === 'MTexture' && (n.scale || n.matrix))) bad.push('not normalized');
+  if (opts.normalize) {
+    const s = extent(j);
+    if (s && (Math.abs(Math.max(...s.size) - 1) > 0.002 || Math.abs(s.min[1]) > 0.002)) bad.push(`not one metre on the floor: ${s.size.map(x => x.toFixed(3))} from ${s.min[1].toFixed(3)}`);
+  }
+  if (opts.original?.includes(0) && j.meshes.length && !j.materials.some(m => !m.name?.startsWith('MTexture_'))) bad.push('the part left original was painted');
   if (/mtIndex|mtCord/.test(JSON.stringify(j.nodes))) bad.push('private notes left in the file');
   return { bad: [...new Set(bad)], note: `${(b.length / 1e6).toFixed(2)}MB meshes=${j.meshes.length} tex=${(j.textures || []).length}` };
 }
@@ -76,9 +119,9 @@ function inspect(file, treatment, opts) {
 // one window per model, every case in turn: also proves nothing leaks from case to case
 function run(model) {
   return new Promise(resolve => {
-    const stem = path.basename(model).replace(/\.[^.]+$/, ''), dir = path.join(outDir, stem);
-    fs.rmSync(dir, { recursive: true, force: true });
-    fs.mkdirSync(dir, { recursive: true });
+    // a folder of its own, so nothing already in outDir can be touched and two models with
+    // one name cannot meet
+    const stem = path.basename(model).replace(/\.[^.]+$/, ''), dir = fs.mkdtempSync(path.join(path.resolve(outDir), `${stem}-`));
     const copy = path.join(dir, path.basename(model)), log = path.join(dir, 'debug.txt'), t0 = Date.now();
     fs.copyFileSync(model, copy, fs.constants.COPYFILE_FICLONE); // on APFS a clone costs nothing
     const list = cases.map(([name, [mode, treatment, opts]]) => ({ name, mode, treatment, opts, out: path.join(dir, `${name}.out.glb`), shot: path.join(outDir, `${stem}__${name}.png`) }));

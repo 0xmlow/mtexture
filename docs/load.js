@@ -47,6 +47,7 @@ export async function loadModel(item, companions = new Map()) {
       root = gltf.scene; animations = gltf.animations || [];
     }
     const info = prepareModel(root, animations, { flipV: ext === '.fbx' });
+    if (ext === '.fbx') foldAlpha(root);
     return { item, root, animations, info, missing: [...missing] };
   } catch (err) {
     const bin = [...missing].find(n => /\.bin$/i.test(n));
@@ -54,6 +55,37 @@ export async function loadModel(item, companions = new Map()) {
     if (/Unexpected token|JSON|magic|Unsupported asset|Invalid typed array|offset|Unknown format|version number/i.test(err.message)) throw new Error(`${item.name} is damaged or is not really a ${P.extOf(item.name)} file.`);
     throw err;
   } finally { urls.forEach(u => URL.revokeObjectURL(u)); }
+}
+
+// FBX foliage keeps its cut-out in a picture of its own. glTF reads it from the base colour's
+// alpha and nowhere else, so the two become one here.
+function foldAlpha(root) {
+  const done = new Set(), pixels = (img, w, h) => {
+    const c = Object.assign(document.createElement('canvas'), { width: w, height: h }), g = c.getContext('2d', { willReadFrequently: true });
+    if (img?.data) { // a TGA arrives as raw numbers
+      const raw = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height });
+      raw.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(img.data), img.width, img.height), 0, 0);
+      g.drawImage(raw, 0, 0, w, h);
+    } else if (img) g.drawImage(img, 0, 0, w, h); else { g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); }
+    return [c, g, g.getImageData(0, 0, w, h)];
+  };
+  root.traverse(o => {
+    const m = o.material, a = m?.alphaMap;
+    if (!o.isMesh || !a || done.has(m)) return;
+    done.add(m);
+    const { width: w, height: h } = (m.map || a).image, [c, g, px] = pixels(m.map?.image, w, h), cut = pixels(a.image, w, h)[2].data;
+    let soft = 0;
+    for (let i = 0; i < cut.length; i += 4) { px.data[i + 3] = cut[i + 1]; if (cut[i + 1] > 32 && cut[i + 1] < 224) soft++; }
+    g.putImageData(px, 0, 0);
+    const t = canvasTexture(c, { mime: 'image/png' }), from = m.map || a;
+    for (const k of ['wrapS', 'wrapT', 'rotation', 'channel']) t[k] = from[k];
+    for (const k of ['repeat', 'offset', 'center']) t[k].copy(from[k]);
+    if (m.map) release(m.map);
+    release(a);
+    m.map = t; m.alphaMap = null;
+    if (soft < cut.length / 4 * 0.2) { m.transparent = false; m.opacity = 1; m.alphaTest = 0.5; m.side = THREE.DoubleSide; } else m.transparent = true;
+    m.needsUpdate = true;
+  });
 }
 
 // three's shadow pass keeps pointing at the last texture it saw. Closing that picture would

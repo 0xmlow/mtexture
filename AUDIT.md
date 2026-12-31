@@ -26,3 +26,22 @@ Accepted and fixed (all confirmed by running v3.0.0 or reading its source):
 Evidence: 17 engine tests; 12 models x 15 cases = 180 wraps, each written file reopened and
 compared with the preview. By hand: undo, redo, part click, Space, light backdrop, phone and
 small-window layouts, damaged files, batch with one bad job (exits 1).
+
+## Round 1: IN PROGRESS, not complete
+
+Both auditors reported (GPT-6.3 Astra and Gemini 4 Carbon, about $0.53). Code fixes are written.
+Unit tests pass (19). **The verify matrix and the browser and desktop checks have not been run on
+them: the disk fell under 1 GB free.** Design findings are not started. Nothing below counts as
+verified yet.
+
+Written: safe verify folders; write access separated from read access, batch writing only from a job
+file, file:// limited to the app and opened folders; exports made from a fixed record; edge-on
+triangles in Box, Triplanar and the atlas; bone weights and morph targets through subdivision;
+per-vertex sag on rigged parts; maps on any UV set; vertex-alpha and FBX cut-outs; instanced copies;
+splinter-heavy atlases; undo across models; multi-material morphing meshes; skeleton and download
+release; paint reused when only the finish changes; blending in display colour; FBX maps no longer
+taken for art; stronger verify checks and three new fixtures.
+
+Turned down so far: "WrapCache leaks shapes, atlas and cord geometry" (they are copied before
+drawing, so the graphics card never holds them); "GLTFExporter texture utils allocate on every save"
+(only used for compressed sources).

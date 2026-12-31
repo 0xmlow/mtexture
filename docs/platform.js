@@ -42,7 +42,7 @@ export async function pick(kind) {
 
 // Desktop: written next to the model. Browser: downloaded. Returns { label, url?, path? }.
 export function save(stem, ext, bytes, nextTo, mime) {
-  if (desk) { const path = desk.save(stem, ext, bytes, nextTo?.path || null); return { label: path, path }; }
+  if (desk) { const path = desk.save(stem, ext, bytes, nextTo?.path || null); return { label: path.split(/[\\/]/).pop(), path }; }
   const url = URL.createObjectURL(new Blob([bytes], { type: mime })), name = stem + ext;
   const a = Object.assign(document.createElement('a'), { href: url, download: name });
   document.body.append(a); a.click(); a.remove();
@@ -51,6 +51,6 @@ export function save(stem, ext, bytes, nextTo, mime) {
 export const reveal = p => desk?.reveal(p);
 
 // Command-line runs only exist on the desktop; elsewhere these do nothing.
-export const cli = desk && { onTest: desk.onTest, onBatch: desk.onBatch, exists: desk.exists, writeOut: desk.writeOut };
-export const send = (channel, msg) => desk?.send(channel, msg);
-export const debug = line => desk?.debug(line);
+export const cli = desk?.onTest && { onTest: desk.onTest, onBatch: desk.onBatch, exists: desk.exists, writeOut: desk.writeOut };
+export const send = (channel, msg) => desk?.send?.(channel, msg);
+export const debug = line => desk?.debug?.(line);

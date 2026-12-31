@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { fileURLToPath } = require('url');
 
 const argsAfter = flag => { const i = process.argv.indexOf(flag); return i < 0 ? null : process.argv.slice(i + 1).filter(a => !a.startsWith('--')); };
 const TEST = argsAfter('--test'), BATCH = argsAfter('--batch');
@@ -15,6 +16,7 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true, nodeIntegration: false, sandbox: false, // the preload needs fs
       backgroundThrottling: !(TEST || BATCH),
+      additionalArguments: TEST || BATCH ? ['--mt-cli'] : [],
     },
   });
   win.setMenuBarVisibility(false);
@@ -22,6 +24,7 @@ function createWindow() {
   win.webContents.on('will-navigate', e => e.preventDefault());
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.session.setPermissionRequestHandler((wc, permission, done) => done(false));
+  guardFiles(win.webContents.session);
   // one page for the browser and the desktop: GitHub Pages serves docs/ as is
   win.loadFile(PAGE);
 
@@ -63,6 +66,22 @@ function createWindow() {
       if (many) { at++; next(); } else app.exit(1);
     });
   }
+}
+
+// A .gltf is a list of addresses, and on file:// one of them can be ../../anything. The page
+// may load the app itself, plus model parts from folders the person opened something in.
+const APP = [path.join(__dirname, 'docs'), path.join(__dirname, 'node_modules', 'three')], opened = new Set();
+const within = (p, dir) => p === dir || p.startsWith(dir + path.sep);
+ipcMain.on('allow-folder', (e, dir) => { opened.add(dir); e.returnValue = true; });
+function guardFiles(session) {
+  session.webRequest.onBeforeRequest({ urls: ['file://*/*'] }, ({ url }, done) => {
+    let ok = false;
+    try {
+      const p = path.normalize(fileURLToPath(url.split(/[?#]/)[0]));
+      ok = APP.some(d => within(p, d)) || /\.(bin|glbin|png|jpe?g|webp|avif|ktx2|tga|gif|bmp)$/i.test(p) && [...opened].some(d => within(p, d));
+    } catch (err) { /* not a path: refuse it */ }
+    done({ cancel: !ok });
+  });
 }
 
 ipcMain.on('reveal', (e, p) => shell.showItemInFolder(p));

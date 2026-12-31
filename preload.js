@@ -7,12 +7,20 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 const fs = require('fs'), path = require('path'), os = require('os'), url = require('url');
 const { execFile } = require('child_process');
 
-const known = new Set(), folders = new Set([path.join(os.homedir(), 'Downloads')]), made = new Set();
-const allow = p => { p = path.resolve(p); known.add(p); folders.add(path.dirname(p)); return p; };
+// known: what the page may read. folders: where it may put new files. made: files this session
+// wrote, the only ones it may replace. outs: what a --batch job file named as output.
+// Opening a file never makes it writable.
+const known = new Set(), folders = new Set([path.join(os.homedir(), 'Downloads')]), made = new Set(), outs = new Set();
+const COMMAND_LINE = process.argv.includes('--mt-cli');
+const allow = p => {
+  p = path.resolve(p); known.add(p); folders.add(path.dirname(p));
+  ipcRenderer.sendSync('allow-folder', path.dirname(p)); // a .gltf fetches its textures from there
+  return p;
+};
 const check = p => { p = path.resolve(p); if (!known.has(p)) throw new Error('not a file you opened: ' + path.basename(p)); return p; };
 const checkOut = p => {
   p = path.resolve(p);
-  if (!/\.(glb|png)$/i.test(p) || !folders.has(path.dirname(p))) throw new Error('cannot write there: ' + p);
+  if (!/\.(glb|png)$/i.test(p) || !folders.has(path.dirname(p)) || known.has(p) && !made.has(p)) throw new Error('cannot write there: ' + p);
   return p;
 };
 const buffer = b => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
@@ -54,16 +62,25 @@ contextBridge.exposeInMainWorld('mtDesk', {
     catch (err) { if (dir === down || !['EACCES', 'EPERM', 'EROFS'].includes(err.code)) throw err; return into(down); }
   },
   reveal(p) { if (made.has(p)) ipcRenderer.send('reveal', p); },
-  // command line: --test and --batch
+  ...(COMMAND_LINE ? commandLine() : {}),
+});
+
+// --test and --batch only; an ordinary window has none of this
+function commandLine() { return {
   onTest: on('test-load', x => ({ ...x, modelPath: allow(x.modelPath), artPath: allow(x.artPath) })),
   onBatch: on('batch-load', ({ jobFile }) => {
     try {
-      const jobs = JSON.parse(fs.readFileSync(jobFile, 'utf8')).map(j => ({ ...j, model: allow(j.model), art: allow(j.art), out: allow(j.out) }));
+      const jobs = JSON.parse(fs.readFileSync(jobFile, 'utf8')).map(j => ({ ...j, model: allow(j.model), art: allow(j.art), out: path.resolve(j.out) }));
+      const inputs = new Set(jobs.flatMap(j => [j.model, j.art]));
+      for (const j of jobs) { if (!/\.glb$/i.test(j.out) || inputs.has(j.out)) throw new Error('not a place to write: ' + j.out); outs.add(j.out); }
       return { jobs };
     } catch (err) { return { error: 'cannot read job file: ' + err.message }; }
   }),
-  exists(p) { return fs.existsSync(check(p)) && fs.statSync(p).size > 1000; },
-  writeOut(p, bytes) { fs.mkdirSync(path.dirname(check(p)), { recursive: true }); put(checkOut(p), bytes); return bytes.byteLength; },
+  exists(p) { return outs.has(p) && fs.existsSync(p) && fs.statSync(p).size > 1000; },
+  writeOut(p, bytes) {
+    if (!outs.has(p)) throw new Error('not in the job file: ' + p);
+    fs.mkdirSync(path.dirname(p), { recursive: true }); put(p, bytes); return bytes.byteLength;
+  },
   send(channel, msg) { if (/^(test|batch)-[a-z]+$/.test(channel)) ipcRenderer.send(channel, msg); },
   debug(line) { if (process.env.MTEXTURE_DEBUG) fs.appendFileSync(process.env.MTEXTURE_DEBUG, line + '\n'); },
-});
+}; }

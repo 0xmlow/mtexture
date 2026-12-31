@@ -14,7 +14,10 @@ export const VERSION = '3.1.0';
 // that seats things by their bounding box.
 export async function exportGLB(root, opts = {}) {
   const copy = SkeletonUtils.clone(root); // same geometry and textures; the preview is never touched
-  copy.traverse(o => { delete o.userData.mtIndex; delete o.userData.mtCord; });
+  copy.visible = true;                    // it may be hidden behind the original right now
+  const extras = [];
+  copy.traverse(o => { if (o.userData.mtFlash) extras.push(o); delete o.userData.mtIndex; delete o.userData.mtCord; });
+  extras.forEach(o => o.removeFromParent());
   const holder = new THREE.Group();
   holder.name = 'MTexture';
   holder.userData.mtexture = { version: VERSION, ...(opts.meta || {}) };

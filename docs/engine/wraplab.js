@@ -96,13 +96,13 @@ function taubin(geo, grp, iterations, lambda = 0.6, mu = -0.63) {
 
 // Split every edge longer than maxEdge until none are (or the triangle budget runs
 // out). A box with eight corners cannot drape or sag: there is nothing to bend.
-// Every attribute is interpolated at the midpoint, so UVs and normals survive;
-// skin indices are copied from one end. Morph targets cannot follow, so meshes
-// with them are left alone.
+// Every attribute is interpolated at the midpoint, morph targets included, so UVs, normals
+// and shape keys survive. Bones are matched by number: the first bone at one end is often
+// not the first bone at the other.
 export function subdivide(geo, maxEdge, maxTris = 250000) {
-  if (Object.keys(geo.morphAttributes || {}).length) return geo;
+  const all = x => ({ ...x.attributes, ...Object.fromEntries(Object.entries(x.morphAttributes).flatMap(([k, l]) => l.map((a, i) => [`${k}|${i}`, a]))) });
   let g = geo;
-  const names = Object.keys(g.attributes);
+  const names = Object.keys(all(g));
   for (let pass = 0; pass < 8; pass++) {
     const idx = g.index.array, pos = g.attributes.position;
     const tris = idx.length / 3;
@@ -116,9 +116,9 @@ export function subdivide(geo, maxEdge, maxTris = 250000) {
       splits += long(a, b) + long(b, c) + long(c, a);
     }
     if (!splits || tris + splits * 1.5 > maxTris) break;
-    const data = {}, size = {};
+    const data = {}, size = {}, from = all(g);
     for (const k of names) {
-      const at = g.attributes[k];
+      const at = from[k];
       size[k] = at.itemSize;
       // getX..getW denormalise quantised attributes; getComponent would hand back raw ints
       const get = [at.getX, at.getY, at.getZ, at.getW].map(f => f.bind(at)), d = new Array(at.count * at.itemSize);
@@ -134,8 +134,13 @@ export function subdivide(geo, maxEdge, maxTris = 250000) {
       m = count++;
       for (const k of names) {
         const s = size[k], d = data[k];
-        const copy = k === 'skinIndex';
-        for (let j = 0; j < s; j++) d.push(copy ? d[a*s+j] : (d[a*s+j] + d[b*s+j]) / 2);
+        if (k !== 'skinIndex' && k !== 'skinWeight') for (let j = 0; j < s; j++) d.push((d[a*s+j] + d[b*s+j]) / 2);
+      }
+      if (data.skinIndex && data.skinWeight) {
+        const s = size.skinIndex, pull = new Map();
+        for (const v of [a, b]) for (let j = 0; j < s; j++) { const w = data.skinWeight[v*s+j]; if (w > 0) { const n = data.skinIndex[v*s+j]; pull.set(n, (pull.get(n) || 0) + w); } }
+        const top = [...pull].sort((x, y) => y[1] - x[1]).slice(0, s), sum = top.reduce((x, y) => x + y[1], 0) || 1;
+        for (let j = 0; j < s; j++) { data.skinIndex.push(top[j]?.[0] ?? 0); data.skinWeight.push(top[j] ? top[j][1] / sum : 0); }
       }
       mids.set(key, m);
       return m;
@@ -157,8 +162,10 @@ export function subdivide(geo, maxEdge, maxTris = 250000) {
     const ng = new THREE.BufferGeometry();
     for (const k of names) {
       const arr = k === 'skinIndex' ? new Uint16Array(data[k]) : new Float32Array(data[k]);
-      ng.setAttribute(k, new THREE.BufferAttribute(arr, size[k]));
+      const at = new THREE.BufferAttribute(arr, size[k]), [kind, i] = k.split('|');
+      if (i === undefined) ng.setAttribute(k, at); else (ng.morphAttributes[kind] ||= [])[i] = at;
     }
+    ng.morphTargetsRelative = g.morphTargetsRelative;
     ng.setIndex(new THREE.BufferAttribute(count > 65535 ? new Uint32Array(out) : new Uint16Array(out), 1));
     g = ng;
   }
@@ -228,13 +235,16 @@ function convexHull(pts) { // Andrew's monotone chain
 // model's own space (mostly down, the top more than the base, plus a slow sideways
 // drift), so a bottle cap stays on its bottle and "down" is down whichever way a part
 // happens to be stored. M takes the part to model space; frame is the whole model.
-export function dissolveGeometry(geo, amount, M, frame, budget = 150000) {
+// at(g) answers the same question vertex by vertex, for rigged parts.
+export function dissolveGeometry(geo, amount, M, frame, budget = 150000, at = () => () => M) {
   const g = subdivide(geo, frame.L / (M.getMaxScaleOnAxis() || 1) / 48, budget);
   const grp = groupsOf(g, scaleOf(g)), was = g.attributes.normal.array.slice();
   const pos = g.attributes.position, S = frame.L, H = frame.size.y, base = frame.box.min.y;
-  const inv = M.clone().invert(), v = new THREE.Vector3(), f1 = 0.62 / S, f2 = 1.6 / S;
+  const to = at(g), inv = new THREE.Matrix4(), v = new THREE.Vector3(), f1 = 0.62 / S, f2 = 1.6 / S;
   for (let i = 0; i < pos.count; i++) {
-    v.fromBufferAttribute(pos, i).applyMatrix4(M);
+    const m = to(i);
+    inv.copy(m).invert();
+    v.fromBufferAttribute(pos, i).applyMatrix4(m);
     const { x, y, z } = v, h = THREE.MathUtils.clamp((y - base) / H, 0, 1); // 0 at the base, 1 at the top
     const sag = (0.6 + 0.4 * noise3(x * f1, y * f1 + 7.1, z * f1)) * h * h;
     const dx = noise3(x * f1 + 3.3, y * f1, z * f1) + 0.35 * noise3(x * f2, y * f2, z * f2 + 1.7);

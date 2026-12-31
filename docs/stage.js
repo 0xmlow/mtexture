@@ -133,6 +133,7 @@ export function pulse(mesh) {
 }
 
 export async function snapshot() {
+  if (flash) { flash.removeFromParent(); flash.material.dispose(); flash = null; }
   const ratio = renderer.getPixelRatio(), c = renderer.domElement;
   renderer.setPixelRatio(Math.min(4, ratio * 2));
   render();

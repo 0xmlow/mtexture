@@ -12,7 +12,7 @@
 import * as THREE from 'three';
 import { positionGroups, adjacency } from './mesh.js';
 
-const TAU = Math.PI * 2;
+const TAU = Math.PI * 2, EDGE_ON = 0.12;
 
 // The six ways to look at a box face: right and up vectors as seen from outside,
 // so the painting reads the right way round on every side.
@@ -115,6 +115,14 @@ export function regions(index, P, N, mirrored) {
     norm(nxt);
     [cur, nxt] = [nxt, cur];
   }
+  // which way each triangle truly faces
+  const face = new Float32Array(tris * 3);
+  for (let t = 0; t < tris; t++) {
+    const a = index[t * 3] * 3, b = index[t * 3 + 1] * 3, c = index[t * 3 + 2] * 3;
+    const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
+    const x = uy * vz - uz * vy, y = uz * vx - ux * vz, w = ux * vy - uy * vx, L = flip / (Math.hypot(x, y, w) || 1);
+    face[t * 3] = x * L; face[t * 3 + 1] = y * L; face[t * 3 + 2] = w * L;
+  }
   // per triangle corner: the normal that decides sides and blends
   const code = new Uint8Array(tris), facet = new Uint8Array(tris), big = (z.length() * 0.06) ** 2;
   const normal = (t, j, out) => {
@@ -147,7 +155,13 @@ export function regions(index, P, N, mirrored) {
       if (a === b || a === c) code[t] = a; else if (b === c) code[t] = b;
     }
   }
-  return { code, gid, G, normal };
+  // Along a hard edge the vote can hand a triangle to a side it stands edge-on to. Seen from
+  // there it is a line, and a line holds no painting.
+  for (let t = 0; t < tris; t++) {
+    const x = face[t * 3], y = face[t * 3 + 1], w = face[t * 3 + 2];
+    if (Math.abs(face[t * 3 + (code[t] >> 1)]) < EDGE_ON && (x || y || w)) code[t] = viewCode(x, y, w);
+  }
+  return { code, gid, G, normal, face };
 }
 
 // Unwrap a triangle's u across a seam of width `period`, so it does not smear the whole
@@ -184,7 +198,7 @@ export function project(part, frame, opts) {
   const face = v => [Math.abs(dot3(v.r, S.x, S.y, S.z)), Math.abs(dot3(v.u, S.x, S.y, S.z))];
 
   if (mode === 'box' || mode === 'triplanar') {
-    const { code, normal } = part.region();
+    const { code, normal, face: facing } = part.region();
     // one density for every side, so the painting is the same size all round
     const whole = frame.L * Math.max(1, A);
     const sz = VIEWS.map(v => (opts.fit === 'stretch' ? face(v) : [whole, whole / A]));
@@ -198,12 +212,15 @@ export function project(part, frame, opts) {
     const q = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
     for (let t = 0; t < tris; t++) {
       for (let j = 0; j < 3; j++) normal(t, j, q[j]);
+      // a side this triangle stands edge-on to would only smear
+      const see = k => Math.min(1, Math.abs(facing[t * 3 + k]) / EDGE_ON);
+      const s0 = see(0), s1 = see(1), s2 = see(2);
       const side = k => (q[0][k] + q[1][k] + q[2][k] >= 0 ? k * 2 : k * 2 + 1), vx = side(0), vy = side(1), vz = side(2);
       for (let j = 0; j < 3; j++) {
         const i = t * 3 + j;
         flat(VIEWS[vx], ...sz[vx], i, pX, i * 2); flat(VIEWS[vy], ...sz[vy], i, pY, i * 2); flat(VIEWS[vz], ...sz[vz], i, pZ, i * 2);
         // sharpness 4: wide enough to hide the seams, narrow enough not to ghost
-        const a = q[j][0] ** 4, b = q[j][1] ** 4, d = q[j][2] ** 4, sum = a + b + d || 1;
+        const a = s0 * q[j][0] ** 4 + 1e-9 * s0, b = s1 * q[j][1] ** 4 + 1e-9 * s1, d = s2 * q[j][2] ** 4 + 1e-9 * s2, sum = a + b + d || 1;
         w[i * 3] = a / sum; w[i * 3 + 1] = b / sum; w[i * 3 + 2] = d / sum;
       }
     }
@@ -245,7 +262,8 @@ export function project(part, frame, opts) {
     const Pw = A > va ? 2 * va : 2 * A, Ph = Pw / A;
     for (let i = 0; i < n; i++) {
       const k = index[i] * 3, x = P[k], y = P[k + 1], z = P[k + 2];
-      const w = Math.max(1e-6, e[3] * x + e[7] * y + e[11] * z + e[15]);
+      // a corner behind the camera has no place in the picture: hold it at arm's length
+      const w = Math.max(frame.L * 0.01, e[3] * x + e[7] * y + e[11] * z + e[15]);
       uv[i * 2] = 0.5 + ((e[0] * x + e[4] * y + e[8] * z + e[12]) / w) * va / Pw;
       uv[i * 2 + 1] = 0.5 - ((e[1] * x + e[5] * y + e[9] * z + e[13]) / w) / Ph;
     }

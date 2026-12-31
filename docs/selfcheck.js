@@ -7,21 +7,27 @@ import { loadModel, disposeModel } from './load.js';
 import { modelFrame } from './engine/project.js';
 import { worldPositions } from './engine/mesh.js';
 
-export async function selfcheck(rest, bytes) {
+export async function selfcheck(rest, bytes, moved) {
   const back = await loadModel({ name: 'written.glb', file: new Blob([bytes]) });
   const aniso = Stage.renderer.capabilities.getMaxAnisotropy();
   back.root.traverse(o => { for (const v of Object.values(o.material || {})) if (v?.isTexture) v.anisotropy = aniso; });
   const N = 256, target = new THREE.WebGLRenderTarget(N, N, { colorSpace: THREE.SRGBColorSpace }), hidden = [];
   const cam = { p: Stage.camera.position.clone(), a: Stage.camera.aspect, n: Stage.camera.near, f: Stage.camera.far };
   Stage.scene.children.forEach(o => { if (o.visible && !o.isLight) { hidden.push(o); o.visible = false; } });
+  let frame = null;
   const shots = [rest, back.root].map(root => {
     const home = root.parent, was = root.visible, px = new Uint8Array(N * N * 4);
     root.visible = true;
     Stage.scene.add(root);
     root.updateMatrixWorld(true);
-    const P = [];
-    root.traverse(o => { if (o.isMesh) P.push(worldPositions(o, o.geometry)); });
-    Stage.frameModel(modelFrame(P));
+    // one camera for both, or a file that came out the wrong size would look perfect;
+    // only a normalized file is meant to have moved
+    if (!frame || moved) {
+      const P = [];
+      root.traverse(o => { if (o.isMesh && !o.userData.mtFlash) P.push(worldPositions(o, o.geometry)); });
+      frame = modelFrame(P);
+    }
+    Stage.frameModel(frame);
     Stage.scene.children.forEach(o => { if (!o.isLight) o.visible = o === root; });
     Stage.camera.aspect = 1; Stage.camera.updateProjectionMatrix();
     Stage.renderer.setRenderTarget(target);
