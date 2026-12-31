@@ -21,53 +21,54 @@ export function resolveFinish(finish, treatment) {
 }
 
 // The original material, flattened to the bits a PBR export can carry.
-export function originalSurface(mat) {
-  const m = Array.isArray(mat) ? mat[0] : mat;
-  if (!m) return null;
+export function originalSurface(m) {
+  const cut = m.alphaTest > 0 ? m.alphaTest : (m.transparent && m.opacity >= 1 && (m.map || m.vertexColors) ? 0.5 : 0);
   return {
-    map: m.map || null,
-    color: m.color ? m.color.clone() : null,
-    normalMap: m.normalMap || null,
-    normalScale: m.normalScale ? m.normalScale.clone() : null,
-    roughnessMap: m.roughnessMap || null,
-    metalnessMap: m.metalnessMap || null,
+    map: m.map || null, color: m.color ? m.color.clone() : new THREE.Color(1, 1, 1),
+    opacity: m.opacity ?? 1, cut, vertexColors: !!m.vertexColors,
+    normalMap: m.normalMap || null, normalScale: m.normalScale ? m.normalScale.clone() : null,
+    roughnessMap: m.roughnessMap || null, metalnessMap: m.metalnessMap || null,
     roughness: m.roughness, metalness: m.metalness,
-    aoMap: m.aoMap || null, aoMapIntensity: m.aoMapIntensity,
+    aoMap: m.aoMap || null, aoMapIntensity: m.aoMapIntensity ?? 1,
     side: m.side,
   };
 }
 
-// opts: { finish, map, normalMap, normalStrength, keep (originalSurface | null), alpha }
+// opts: { finish, map, normalMap, normalStrength, orig, relief, wear, alpha }
+// relief: the original's normal and occlusion maps; wear: its roughness and metal maps.
+// Both arrive already pointed at the UV set they belong to, or null.
 export function makeSurface(opts) {
-  const f = opts.finish === 'original' ? null : FINISHES[opts.finish] || FINISHES.satin;
-  const k = opts.keep;
-  const mat = new THREE.MeshPhysicalMaterial({ map: opts.map });
+  const { orig } = opts, asIs = opts.finish === 'original';
+  const f = asIs ? null : FINISHES[opts.finish] || FINISHES.satin;
+  const mat = new THREE.MeshPhysicalMaterial({ map: opts.map, side: orig.side ?? THREE.FrontSide });
   if (f) {
     mat.roughness = f.roughness;
     mat.metalness = f.metalness;
     if (f.clearcoat) { mat.clearcoat = f.clearcoat; mat.clearcoatRoughness = f.clearcoatRoughness; }
     if (f.sheen) { mat.sheen = f.sheen; mat.sheenRoughness = f.sheenRoughness; mat.sheenColor.set(f.sheenColor); }
+  } else {
+    // The factors pair with their maps. When a map cannot come along, its factor is
+    // usually 1 and would read as raw metal, so fall back to something neutral.
+    const w = opts.wear || {};
+    mat.roughnessMap = w.roughnessMap || null; mat.metalnessMap = w.metalnessMap || null;
+    mat.roughness = orig.roughnessMap && !w.roughnessMap ? 0.6 : orig.roughness ?? 0.6;
+    mat.metalness = orig.metalnessMap && !w.metalnessMap ? 0 : orig.metalness ?? 0;
   }
-  if (k) {
-    // the original's own relief and wear, now under the painting
-    if (k.normalMap) { mat.normalMap = k.normalMap; if (k.normalScale) mat.normalScale.copy(k.normalScale); }
-    if (k.aoMap) { mat.aoMap = k.aoMap; mat.aoMapIntensity = k.aoMapIntensity ?? 1; }
-  }
-  if (opts.finish === 'original') {
-    // the original's factors already pair with its maps, so copy both as they were
-    mat.roughness = k?.roughness ?? 0.55;
-    mat.metalness = k?.metalness ?? 0.04;
-    if (k) { mat.roughnessMap = k.roughnessMap; mat.metalnessMap = k.metalnessMap; }
+  const r = opts.relief;
+  if (r) {
+    if (r.normalMap) { mat.normalMap = r.normalMap; if (r.normalScale) mat.normalScale.copy(r.normalScale); }
+    if (r.aoMap) { mat.aoMap = r.aoMap; mat.aoMapIntensity = r.aoMapIntensity; }
   }
   if (opts.normalMap) {
     mat.normalMap = opts.normalMap;
-    mat.normalScale.set(opts.normalStrength ?? 1, opts.normalStrength ?? 1);
+    // green points up the painting while v runs down it, so y is negative here exactly
+    // as it is when GLTFLoader reads a normal map on a mesh without tangents
+    mat.normalScale.set(opts.normalStrength, -opts.normalStrength);
   }
   if (opts.alpha) {
     // glTF has no alphaMap; alpha rides in the base colour and alphaTest exports as MASK
     mat.alphaTest = 0.5;
     mat.side = THREE.DoubleSide;
-    mat.transparent = false;
   }
   mat.name = 'MTexture_' + (opts.finish || 'satin');
   return mat;

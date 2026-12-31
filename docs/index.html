@@ -3,342 +3,159 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Wrap your 3D assets in your 2D art. An MLow tool, running in your browser.">
+<meta name="description" content="Wrap your 3D models in your own art. An MLow tool that runs in your browser: nothing is uploaded.">
+<meta name="theme-color" content="#0D0D0D">
+<!-- a .gltf can point at any address; this keeps a stranger's model from calling out -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' file:; script-src 'self' file: blob: 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.jsdelivr.net/npm/three@0.185.1/; worker-src blob:; connect-src 'self' file: blob: data: https://cdn.jsdelivr.net/npm/three@0.185.1/; img-src 'self' file: blob: data:; style-src 'self' file: 'unsafe-inline'; object-src 'none'; base-uri 'none'">
 <link rel="icon" href="assets/eye_truecolor.png">
+<link rel="stylesheet" href="style.css">
 <title>~M.Texture~</title>
-<style>
-  :root {
-    --ink: #0D0D0D;
-    --blue: #2962FF;
-    --cyan: #00E5FF;
-    --pink: #FF2E63;
-    --acid: #D7FF1F;
-    --cloud: #F0F4F8;
-    --slate: #8899AA;
-    --line: rgba(136, 153, 170, 0.25);
-    --mono: Consolas, Menlo, monospace;
-  }
-  @font-face {
-    font-family: 'Syne';
-    src: url('assets/fonts/Syne-latin.woff2') format('woff2');
-    font-weight: 400 800;
-    font-display: block;
-  }
-  * { margin: 0; padding: 0; box-sizing: border-box; }
-  html, body { height: 100%; overflow: hidden; }
-  body {
-    background: var(--ink);
-    color: var(--cloud);
-    font-family: Arial, Helvetica, sans-serif;
-    display: flex;
-    flex-direction: column;
-    user-select: none;
-  }
-
-  header {
-    display: flex; align-items: center; gap: 18px;
-    padding: 14px 22px; border-bottom: 1px solid var(--line); flex: 0 0 auto;
-  }
-  header img.logo { height: 32px; display: block; }
-  header .divider { width: 1px; height: 28px; background: rgba(136, 153, 170, 0.35); }
-  header h1 { font-family: 'Syne', Arial, sans-serif; font-weight: 800; font-size: 24px; letter-spacing: 0.5px; }
-  header h1 .tilde { color: var(--cyan); }
-  header .ver { font-family: var(--mono); font-size: 10px; color: var(--ink); background: var(--acid); border-radius: 3px; padding: 2px 6px; letter-spacing: 1px; }
-  header .tagline { font-family: var(--mono); font-size: 11px; letter-spacing: 3px; color: var(--slate); margin-left: auto; margin-right: 14px; }
-  header img.blossom { height: 26px; opacity: 0.9; }
-
-  main { flex: 1 1 auto; display: flex; min-height: 0; }
-
-  .panel {
-    width: 300px; flex: 0 0 auto; padding: 16px 18px 20px;
-    display: flex; flex-direction: column; gap: 12px;
-    border-right: 1px solid var(--line); overflow-y: auto;
-  }
-  .panel::-webkit-scrollbar { width: 6px; }
-  .panel::-webkit-scrollbar-thumb { background: rgba(136, 153, 170, 0.3); border-radius: 3px; }
-
-  .slot {
-    cursor: pointer; border: 1.5px dashed rgba(136, 153, 170, 0.5); border-radius: 10px;
-    padding: 14px 12px; text-align: center; min-height: 92px;
-    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
-    transition: border-color 0.15s, background 0.15s;
-  }
-  .slot .kind { font-family: var(--mono); font-size: 11px; letter-spacing: 3px; color: var(--slate); }
-  .slot .hint { font-size: 12px; color: var(--slate); line-height: 1.4; }
-  .slot .name { font-family: var(--mono); font-size: 12px; color: var(--cloud); word-break: break-all; line-height: 1.4; }
-  .slot:hover { border-color: rgba(0, 229, 255, 0.7); }
-  .slot.dragover { border-color: var(--cyan); background: rgba(0, 229, 255, 0.06); }
-  .slot.filled { border-style: solid; border-color: var(--blue); }
-  .slot.filled .kind { color: var(--cyan); }
-
-  .tray { display: flex; flex-wrap: wrap; gap: 6px; }
-  .tray:empty { display: none; }
-  .tray .t { position: relative; width: 58px; height: 58px; border-radius: 6px; overflow: hidden; cursor: pointer;
-    border: 2px solid transparent; background: #1a1d22; }
-  .tray .t img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .tray .t.active { border-color: var(--cyan); }
-  .tray .t .n { position: absolute; left: 3px; top: 2px; font-family: var(--mono); font-size: 10px; color: #fff;
-    text-shadow: 0 0 3px #000, 0 0 3px #000; }
-  .tray .t .x { position: absolute; right: 2px; top: 1px; font-size: 13px; line-height: 1; color: #fff;
-    text-shadow: 0 0 3px #000; opacity: 0; }
-  .tray .t:hover .x { opacity: 1; }
-
-  .section-label, summary { font-family: var(--mono); font-size: 10px; letter-spacing: 3px; color: var(--slate); }
-  details { border-top: 1px solid var(--line); padding-top: 10px; }
-  details > div { display: flex; flex-direction: column; gap: 9px; margin-top: 10px; }
-  summary { cursor: pointer; list-style: none; display: flex; justify-content: space-between; }
-  summary::-webkit-details-marker { display: none; }
-  summary::after { content: '+'; color: var(--cyan); }
-  details[open] summary::after { content: '–'; }
-  summary:hover { color: var(--cloud); }
-
-  .modes { display: flex; gap: 6px; flex-wrap: wrap; }
-  .modes button, .btn {
-    flex: 1 1 0; min-width: 0; font-family: var(--mono); font-size: 10.5px; letter-spacing: 1.2px;
-    padding: 8px 0; background: transparent; color: var(--slate);
-    border: 1px solid rgba(136, 153, 170, 0.45); border-radius: 6px; cursor: pointer; white-space: nowrap;
-  }
-  .modes.g4 button { flex: 1 1 22%; }
-  .modes.g3 button { flex: 1 1 30%; }
-  .modes button:hover, .btn:hover { color: var(--cloud); }
-  .modes button.active { background: var(--blue); border-color: var(--blue); color: #fff; }
-  .modes button[data-k="treatment"].active:not([data-v="skin"]) { background: var(--pink); border-color: var(--pink); }
-  .modes button .new { color: var(--acid); }
-  .modes button.active .new { color: var(--acid); }
-  .sub { display: none; }
-  .sub.show { display: flex; }
-
-  .dial { display: flex; align-items: center; gap: 10px; font-family: var(--mono); font-size: 10px; letter-spacing: 2px; color: var(--slate); }
-  .dial span { width: 58px; flex: 0 0 auto; }
-  .dial input { flex: 1; min-width: 0; accent-color: var(--cyan); }
-  .dial b { width: 38px; text-align: right; color: var(--cloud); font-weight: 400; }
-  .check { display: flex; align-items: center; gap: 9px; font-family: var(--mono); font-size: 10px; letter-spacing: 1.5px; color: var(--slate); cursor: pointer; }
-  .check input { accent-color: var(--cyan); }
-  .check:hover { color: var(--cloud); }
-  .why { font-size: 11px; color: var(--slate); line-height: 1.45; }
-  .reset { font-family: var(--mono); font-size: 10px; letter-spacing: 1.5px; color: var(--cyan); cursor: pointer; align-self: flex-end; }
-
-  .tip { font-family: var(--mono); font-size: 10px; line-height: 1.6; color: var(--acid); min-height: 16px; }
-  .tip:empty { display: none; }
-  .actions { display: flex; gap: 8px; }
-  #exportBtn {
-    flex: 1; font-family: 'Syne', Arial, sans-serif; font-weight: 800; font-size: 15px; padding: 13px 0;
-    background: var(--pink); color: #fff; border: none; border-radius: 8px; cursor: pointer; letter-spacing: 1px;
-  }
-  #exportBtn:disabled, #shotBtn:disabled { background: rgba(136, 153, 170, 0.25); color: var(--slate); cursor: default; }
-  #exportBtn:not(:disabled):hover { filter: brightness(1.1); }
-  #shotBtn { flex: 0 0 auto; padding: 0 12px; border-radius: 8px; border: 1px solid rgba(136, 153, 170, 0.45);
-    background: transparent; color: var(--cloud); font-family: var(--mono); font-size: 10px; letter-spacing: 1.5px; cursor: pointer; }
-
-  #viewport {
-    flex: 1 1 auto; position: relative; min-width: 0;
-    background: radial-gradient(ellipse at 50% 42%, #1d2330 0%, #121519 55%, #0b0c0e 100%);
-  }
-  #viewport canvas { display: block; }
-  #dropVeil {
-    position: absolute; inset: 14px; border: 2px dashed rgba(0, 229, 255, 0.9); border-radius: 14px;
-    background: rgba(13, 13, 13, 0.72); display: none; align-items: center; justify-content: center;
-    font-family: 'Syne', Arial, sans-serif; font-weight: 700; font-size: 22px; color: var(--cyan);
-    pointer-events: none; z-index: 5;
-  }
-  body.dragging #dropVeil { display: flex; }
-  #emptyState { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; pointer-events: none; }
-  #emptyState img { height: 74px; opacity: 0.85; }
-  #emptyState .big { font-family: 'Syne', Arial, sans-serif; font-weight: 700; font-size: 22px; }
-  #emptyState .small { font-family: var(--mono); font-size: 11px; letter-spacing: 2px; color: var(--slate); text-align: center; line-height: 1.8; }
-
-  .hud { position: absolute; left: 14px; top: 14px; display: flex; gap: 6px; z-index: 3; }
-  .hud .btn { flex: 0 0 auto; padding: 6px 10px; background: rgba(13, 13, 13, 0.6); backdrop-filter: blur(6px); }
-  .hud .btn.on { color: var(--cyan); border-color: rgba(0, 229, 255, 0.7); }
-  .hud .btn.hold.on { color: var(--acid); border-color: var(--acid); }
-  #stats { position: absolute; left: 14px; bottom: 12px; font-family: var(--mono); font-size: 10px; letter-spacing: 1.2px; color: var(--slate); z-index: 3; pointer-events: none; }
-  #partHint { position: absolute; right: 14px; bottom: 12px; font-family: var(--mono); font-size: 10px; letter-spacing: 1.2px; color: var(--slate); z-index: 3; pointer-events: none; text-align: right; }
-  #toast { position: absolute; left: 50%; top: 16px; transform: translateX(-50%); padding: 7px 14px; border-radius: 6px;
-    background: rgba(13, 13, 13, 0.8); border: 1px solid var(--blue); font-family: var(--mono); font-size: 11px; letter-spacing: 1px;
-    opacity: 0; transition: opacity 0.25s; pointer-events: none; z-index: 4; white-space: nowrap; }
-  #toast.show { opacity: 1; }
-
-  footer {
-    flex: 0 0 auto; display: flex; align-items: center; gap: 10px; padding: 10px 22px;
-    border-top: 1px solid var(--line); font-family: var(--mono); font-size: 11.5px; letter-spacing: 0.5px;
-    color: var(--slate); min-height: 38px;
-  }
-  footer .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--slate); flex: 0 0 auto; }
-  footer.ok .dot { background: var(--cyan); }
-  footer.ok { color: var(--cloud); }
-  footer.busy .dot { background: var(--acid); }
-  footer.err .dot { background: var(--pink); }
-  footer.err { color: var(--pink); }
-  footer .path { cursor: pointer; text-decoration: underline; text-decoration-color: rgba(0, 229, 255, 0.5); color: inherit; }
-  footer .path:hover { color: var(--cyan); }
-  body.web .desk { display: none; }
-
-  @media (max-width: 760px) {
-    html, body { overflow: auto; height: auto; }
-    header .tagline, header .divider, header img.blossom { display: none; }
-    header { gap: 12px; padding: 12px 16px; }
-    header img.logo { height: 26px; }
-    header h1 { font-size: 20px; }
-    main { flex-direction: column-reverse; }
-    .panel { width: auto; border-right: none; border-top: 1px solid var(--line); padding: 16px; overflow: visible; }
-    #viewport { height: 62vh; flex: 0 0 auto; }
-    footer { flex-wrap: wrap; word-break: break-all; }
-    #partHint { display: none; }
-  }
-</style>
 <script>
-  // One page for the browser and the desktop app. The desktop app reads three from
-  // its own node_modules (works offline); the browser reads the same version from a CDN.
+  // One page for the browser and the desktop app. The desktop app reads three from its
+  // own node_modules (works offline); the browser reads the same version from a CDN.
   (function () {
-    var desk = !!(window.process && window.process.versions && window.process.versions.electron);
-    var base = desk ? '../node_modules/three/' : 'https://cdn.jsdelivr.net/npm/three@0.185.1/';
+    var base = window.mtDesk ? '../node_modules/three/' : 'https://cdn.jsdelivr.net/npm/three@0.185.1/';
     var map = document.createElement('script');
     map.type = 'importmap';
     map.textContent = JSON.stringify({ imports: { 'three': base + 'build/three.module.js', 'three/addons/': base + 'examples/jsm/' } });
     document.currentScript.after(map);
     window.MT_THREE_BASE = base;
+    // without this a blocked CDN or a browser with no WebGL looks like an app that ignores you
+    window.mtFatal = function (msg) {
+      var el = document.getElementById('fatal');
+      if (el && !window.__mt) { el.hidden = false; el.querySelector('p').textContent = msg; }
+    };
+    addEventListener('error', function (e) {
+      if (e.target && e.target.tagName === 'SCRIPT') mtFatal('The 3D engine did not download. Check your connection, then reload.');
+    }, true);
+    addEventListener('unhandledrejection', function (e) { mtFatal(String(e.reason && e.reason.message || e.reason)); });
   })();
 </script>
 </head>
 <body>
+  <svg width="0" height="0" aria-hidden="true" style="position:absolute">
+    <defs><pattern id="artFill" patternUnits="userSpaceOnUse" width="48" height="34"><rect width="48" height="34" fill="#2b323c"/><image id="artFillImg" width="48" height="34" preserveAspectRatio="xMidYMid slice"/></pattern></defs>
+  </svg>
+
   <header>
     <img class="logo" src="assets/logo_white.png" alt="MLOW">
-    <div class="divider"></div>
-    <h1><span class="tilde">~</span>M.Texture<span class="tilde">~</span></h1>
-    <span class="ver">v3</span>
-    <div class="tagline">WRAP YOUR WORLD IN YOUR ART</div>
+    <h1><i>~</i>M.Texture<i>~</i></h1>
+    <p>Wrap your world in your art</p>
     <img class="blossom" src="assets/blossom_03_white.png" alt="">
   </header>
 
   <main>
-    <div class="panel">
-      <div class="section-label">INPUTS</div>
-      <div class="slot" id="modelSlot">
-        <div class="kind">3D MODEL</div>
-        <div class="hint" id="modelHint">drop a .glb / .gltf / .fbx<br>or click to browse<br><small>.gltf: drop its .bin + textures too</small></div>
-        <div class="name" id="modelName"></div>
-      </div>
-      <div class="slot" id="artSlot">
-        <div class="kind">2D ART</div>
-        <div class="hint" id="artHint">drop a .jpg / .png / .heic / .webp<br>or click to browse<br><small>drop more than one to dress parts differently</small></div>
-      </div>
-      <div class="tray" id="artTray"></div>
+    <section class="panel" aria-label="Controls">
+      <div class="scroll">
+        <button class="slot" id="modelSlot"><b id="modelName">Add a 3D model</b><span id="modelHint">.glb, .gltf or .fbx</span></button>
+        <button class="slot" id="artSlot"><b id="artName">Add your art</b><span id="artHint">.jpg, .png, .webp or .heic. Up to six pieces.</span></button>
+        <div class="tray" id="artTray" role="group" aria-label="Your art"></div>
 
-      <div class="section-label">PROJECTION</div>
-      <div class="modes g4" data-group="mode">
-        <button data-k="mode" data-v="native" class="active" title="the model's own UV layout">NATIVE</button>
-        <button data-k="mode" data-v="box" title="six sides, axes chosen by region">BOX</button>
-        <button data-k="mode" data-v="triplanar" title="three sides blended, baked into the model's own UVs">TRI<span class="new">★</span></button>
-        <button data-k="mode" data-v="cylinder" title="a label round the vertical axis">CYL</button>
-        <button data-k="mode" data-v="sphere" title="a globe">SPHERE</button>
-        <button data-k="mode" data-v="planar" title="one flat projection: the whole painting once">PLANAR</button>
-        <button data-k="mode" data-v="view" title="a projector at the camera">VIEW<span class="new">★</span></button>
-      </div>
-      <div class="modes g4 sub" id="axisRow" data-group="axis">
-        <button data-k="axis" data-v="auto" class="active">AUTO</button>
-        <button data-k="axis" data-v="z">FRONT</button>
-        <button data-k="axis" data-v="x">SIDE</button>
-        <button data-k="axis" data-v="y">TOP</button>
-      </div>
-      <div class="modes sub" id="aimRow">
-        <button id="aimBtn" title="project the painting from where the camera is now">◎ AIM FROM HERE</button>
-      </div>
-
-      <div class="section-label">TREATMENT</div>
-      <div class="modes g3" data-group="treatment">
-        <button data-k="treatment" data-v="skin" class="active">SKIN</button>
-        <button data-k="treatment" data-v="drape">DRAPE</button>
-        <button data-k="treatment" data-v="dissolve">DISSOLVE</button>
-      </div>
-      <label class="dial"><span>AMOUNT</span><input type="range" id="amount" min="2" max="20" step="1" value="10"><b id="amountVal">1.0</b></label>
-
-      <details open>
-        <summary>PLACEMENT</summary>
-        <div>
-          <div class="modes" data-group="fit">
-            <button data-k="fit" data-v="true" class="active" title="the painting keeps its proportions">TRUE PROPORTIONS</button>
-            <button data-k="fit" data-v="stretch" title="the painting stretches to fit (v2 behaviour)">STRETCH</button>
+        <fieldset>
+          <legend>Projection</legend>
+          <div class="tiles" data-group="mode">
+            <button data-k="mode" data-v="native"><svg viewBox="0 0 48 34"><path d="M8 5h12v9H8zM23 4l10 3-3 10-9-3zM36 6h6v14h-6zM7 18l9-1 3 12-10 1zM23 21h10v8H23z"/></svg>Native</button>
+            <button data-k="mode" data-v="box"><svg viewBox="0 0 48 34"><path d="M24 3l13 7v14l-13 7-13-7V10z"/><path class="l" d="M11 10l13 7 13-7M24 17v14"/></svg>Box</button>
+            <button data-k="mode" data-v="triplanar"><svg viewBox="0 0 48 34"><path d="M15 27c-7-1-8-9-3-13 0-8 9-13 15-8 8-1 13 6 9 12 3 7-4 12-10 9-4 3-8 2-11 0z"/><path class="l soft" d="M12 14c7 5 16 5 24 4M27 6c-4 7-4 14-1 21"/></svg>Tri</button>
+            <button data-k="mode" data-v="cylinder"><svg viewBox="0 0 48 34"><path d="M12 8c0-6 24-6 24 0v18c0 6-24 6-24 0z"/><path class="l" d="M12 8c0 6 24 6 24 0"/></svg>Cylinder</button>
+            <button data-k="mode" data-v="sphere"><svg viewBox="0 0 48 34"><circle cx="24" cy="17" r="14"/><path class="l" d="M10 17c6 5 22 5 28 0M24 3c-7 8-7 20 0 28"/></svg>Sphere</button>
+            <button data-k="mode" data-v="planar"><svg viewBox="0 0 48 34"><path d="M8 8l14-4v22L8 30z"/><path class="l" d="M22 10h7M22 20h7"/><path class="n" d="M30 7c10 0 12 5 9 10 3 5 0 11-9 11z"/></svg>Flat</button>
+            <button data-k="mode" data-v="view"><svg viewBox="0 0 48 34"><path d="M24 4h18v26H24z"/><path class="l" d="M9 17L24 4M9 17l15 13"/><circle class="n" cx="8" cy="17" r="4.5"/></svg>View</button>
           </div>
-          <label class="dial"><span>TILES</span><input type="range" id="tiles" min="1" max="16" step="1" value="4"><b id="tilesVal">1.0</b></label>
-          <label class="dial"><span>TURN</span><input type="range" id="rotate" min="-180" max="180" step="5" value="0"><b id="rotateVal">0°</b></label>
-          <label class="dial"><span>SHIFT ↔</span><input type="range" id="offsetU" min="-50" max="50" step="1" value="0"><b id="offsetUVal">0.00</b></label>
-          <label class="dial"><span>SHIFT ↕</span><input type="range" id="offsetV" min="-50" max="50" step="1" value="0"><b id="offsetVVal">0.00</b></label>
-          <span class="reset" id="placeReset">RESET</span>
-        </div>
-      </details>
-
-      <details open>
-        <summary>SURFACE</summary>
-        <div>
-          <div class="modes g4" data-group="finish">
-            <button data-k="finish" data-v="auto" class="active" title="satin, or fabric when draped">AUTO</button>
-            <button data-k="finish" data-v="matte">MATTE</button>
-            <button data-k="finish" data-v="satin">SATIN</button>
-            <button data-k="finish" data-v="gloss" title="clearcoat lacquer">GLOSS</button>
-            <button data-k="finish" data-v="metal">METAL</button>
-            <button data-k="finish" data-v="fabric" title="sheen, like cloth">FABRIC</button>
-            <button data-k="finish" data-v="original" title="the model's own roughness and metal">AS IS</button>
+          <p class="about" id="modeAbout"></p>
+          <div class="seg" id="axisRow" data-group="axis" role="group" aria-label="Direction">
+            <button data-k="axis" data-v="auto">Auto</button><button data-k="axis" data-v="z">Front</button><button data-k="axis" data-v="x">Side</button><button data-k="axis" data-v="y">Top</button>
           </div>
-          <label class="dial"><span>IMPASTO</span><input type="range" id="impasto" min="0" max="10" step="1" value="0"><b id="impastoVal">0.0</b></label>
-          <label class="check"><input type="checkbox" id="keep"> KEEP ORIGINAL RELIEF MAPS</label>
-        </div>
-      </details>
+          <button class="btn wide" id="aimBtn">Aim from here</button>
+        </fieldset>
 
-      <details>
-        <summary>BAKE</summary>
-        <div>
-          <label class="check"><input type="checkbox" id="bake"> BAKE INTO THE MODEL'S OWN UVs</label>
-          <div class="why">Paints the projection into the model's existing UV layout on the GPU. The mesh stays whole, its relief maps still line up, and the art can be mixed with the original surface. TRI always bakes.</div>
-          <div class="modes g3" data-group="blend">
-            <button data-k="blend" data-v="replace" class="active">REPLACE</button>
-            <button data-k="blend" data-v="multiply" title="the art soaks into the original surface">STAIN</button>
-            <button data-k="blend" data-v="overlay">OVERLAY</button>
+        <fieldset>
+          <legend>Treatment</legend>
+          <div class="seg" data-group="treatment">
+            <button data-k="treatment" data-v="skin">Skin</button><button data-k="treatment" data-v="drape">Drape</button><button data-k="treatment" data-v="dissolve">Dissolve</button>
           </div>
-          <label class="dial"><span>MIX</span><input type="range" id="mix" min="0" max="10" step="1" value="10"><b id="mixVal">1.0</b></label>
-        </div>
-      </details>
+          <p class="about" id="treatmentAbout"></p>
+          <label class="dial" id="amountRow"><span>Amount</span><input type="range" id="amount" min="2" max="20" step="1" value="10"><output id="amountVal"></output></label>
+        </fieldset>
 
-      <details>
-        <summary>EXPORT</summary>
-        <div>
-          <div class="modes g3" data-group="size">
-            <button data-k="size" data-v="1024">1K</button>
-            <button data-k="size" data-v="2048" class="active">2K</button>
-            <button data-k="size" data-v="4096">4K</button>
+        <details open>
+          <summary>Placement</summary>
+          <div class="seg" id="fitRow" data-group="fit" role="group" aria-label="Fit">
+            <button data-k="fit" data-v="true">True proportions</button><button data-k="fit" data-v="stretch">Stretch to fit</button>
           </div>
-          <label class="check"><input type="checkbox" id="normalize"> NORMALIZE: 1 M, ON THE FLOOR, CENTRED</label>
-          <label class="check desk"><input type="checkbox" id="autosave" checked> SAVE EVERY CHANGE NEXT TO THE MODEL</label>
-        </div>
-      </details>
+          <label class="dial"><span>Tiles</span><input type="range" id="tiles" min="1" max="16" step="1" value="4"><output id="tilesVal"></output></label>
+          <label class="dial"><span>Turn</span><input type="range" id="rotate" min="-180" max="180" step="5" value="0"><output id="rotateVal"></output></label>
+          <label class="dial"><span>Move across</span><input type="range" id="offsetU" min="-50" max="50" step="1" value="0"><output id="offsetUVal"></output></label>
+          <label class="dial"><span>Move up</span><input type="range" id="offsetV" min="-50" max="50" step="1" value="0"><output id="offsetVVal"></output></label>
+          <button class="link" id="placeReset">Reset placement</button>
+        </details>
 
-      <div class="tip" id="tip"></div>
+        <details open>
+          <summary>Surface</summary>
+          <div class="seg wrap" data-group="finish" role="group" aria-label="Finish">
+            <button data-k="finish" data-v="auto" title="Satin, or fabric when draped">Auto</button><button data-k="finish" data-v="matte">Matte</button><button data-k="finish" data-v="satin">Satin</button><button data-k="finish" data-v="gloss">Gloss</button><button data-k="finish" data-v="metal">Metal</button><button data-k="finish" data-v="fabric">Fabric</button><button data-k="finish" data-v="original" title="The model's own roughness and metal">As is</button>
+          </div>
+          <label class="dial"><span>Impasto</span><input type="range" id="impasto" min="0" max="10" step="1" value="0"><output id="impastoVal"></output></label>
+          <label class="check"><input type="checkbox" id="keep"><span>Keep the model's own relief<small>Its bumps and creases stay under the paint.</small></span></label>
+        </details>
+
+        <details>
+          <summary>Mix with the original</summary>
+          <div class="seg" data-group="blend" role="group" aria-label="Blend">
+            <button data-k="blend" data-v="replace">Cover</button><button data-k="blend" data-v="multiply">Stain</button><button data-k="blend" data-v="overlay">Overlay</button>
+          </div>
+          <label class="dial"><span>Strength</span><input type="range" id="mix" min="0" max="10" step="1" value="10"><output id="mixVal"></output></label>
+          <label class="check"><input type="checkbox" id="bake"><span>Bake into the model's UVs<small>One texture in the model's own layout, ready for a game engine. Tri and any mixing do this already.</small></span></label>
+        </details>
+
+        <details id="partsBox" hidden>
+          <summary>Parts</summary>
+          <label class="pickpart"><span>Part</span><select id="partSelect"></select></label>
+          <div class="partarts" id="partArts" role="group" aria-label="Art on this part"></div>
+          <button class="link" id="partsReset">Same art on every part</button>
+        </details>
+
+        <details>
+          <summary>File</summary>
+          <div class="seg" data-group="size" role="group" aria-label="Largest texture">
+            <button data-k="size" data-v="1024">1K</button><button data-k="size" data-v="2048">2K</button><button data-k="size" data-v="4096">4K</button>
+          </div>
+          <label class="check"><input type="checkbox" id="normalize"><span>Resize to one metre<small>Centred and standing on the floor.</small></span></label>
+          <label class="check desk"><input type="checkbox" id="autosave" checked><span>Save every change<small>Rewrites the new file next to your model.</small></span></label>
+        </details>
+      </div>
       <div class="actions">
-        <button id="exportBtn" disabled>~ SPIT IT OUT ~</button>
-        <button id="shotBtn" disabled title="a transparent PNG of the view">PNG</button>
+        <button id="exportBtn" disabled>Spit it out</button>
+        <button class="btn" id="shotBtn" disabled title="A transparent picture of this view">PNG</button>
       </div>
-    </div>
+    </section>
 
-    <div id="viewport">
+    <section id="viewport" aria-label="Preview">
       <div class="hud">
-        <button class="btn on" id="spinBtn" title="turntable">⟳ SPIN</button>
-        <button class="btn hold" id="compareBtn" title="hold (or hold SPACE) to see the model as it came">◐ BEFORE</button>
+        <button class="btn" id="spinBtn" aria-pressed="false">Spin</button>
+        <button class="btn" id="compareBtn" aria-pressed="false" title="Or hold the space bar">Original</button>
+        <button class="btn" id="undoBtn" disabled title="Undo (⌘Z)">Undo</button>
+        <button class="btn" id="redoBtn" disabled title="Redo (⇧⌘Z)">Redo</button>
+        <div class="grounds" role="group" aria-label="Backdrop">
+          <button data-ground="ink" aria-pressed="true" title="Dark backdrop" aria-label="Dark backdrop"></button><button data-ground="slate" aria-pressed="false" title="Grey backdrop" aria-label="Grey backdrop"></button><button data-ground="cloud" aria-pressed="false" title="Light backdrop" aria-label="Light backdrop"></button>
+        </div>
       </div>
-      <div id="toast"></div>
+      <div id="tip" role="status"></div>
       <div id="stats"></div>
-      <div id="partHint"></div>
+      <div id="partBar" hidden role="group" aria-label="Selected part"><b id="partName"></b><div class="partarts"></div><button class="x" id="partClose" aria-label="Close">×</button></div>
       <div id="emptyState">
         <img src="assets/eye_truecolor.png" alt="">
-        <div class="big">drop a model + your art</div>
-        <div class="small" id="emptySmall">EVERYTHING STAYS ON YOUR COMPUTER. THE NEW ASSET DOWNLOADS.</div>
+        <strong>Drop a model and your art</strong>
+        <p id="emptySmall">Both at once is fine. Nothing is uploaded: the work happens on this computer.</p>
       </div>
-      <div id="dropVeil">release to feed the machine</div>
-    </div>
+      <div id="dropVeil">Let go to feed the machine</div>
+      <div id="fatal" hidden role="alert"><strong>M.Texture could not start</strong><p></p></div>
+    </section>
   </main>
 
-  <input type="file" id="modelPick" accept=".glb,.gltf,.fbx,.bin,.jpg,.jpeg,.png,.webp,.ktx2" multiple hidden>
-  <input type="file" id="artPick" accept=".jpg,.jpeg,.png,.heic,.heif,.webp,image/*" multiple hidden>
-  <footer id="status"><div class="dot"></div><span id="statusText">WAITING FOR A MODEL AND A PIECE OF ART</span></footer>
-
+  <input type="file" id="modelPick" accept=".glb,.gltf,.fbx,.bin,.jpg,.jpeg,.png,.webp,.ktx2,.tga" multiple hidden>
+  <input type="file" id="artPick" accept=".jpg,.jpeg,.png,.heic,.heif,.webp,.avif,.gif" multiple hidden>
+  <footer id="status" role="status" aria-live="polite"><i></i><span id="statusText">Waiting for a model and a piece of art.</span></footer>
   <script type="module" src="./app.js"></script>
 </body>
 </html>

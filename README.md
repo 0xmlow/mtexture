@@ -5,51 +5,31 @@ Wrap your 3D assets in your 2D art. An MLow tool.
 Drop or pick a 3D model and a piece of art; ~M.Texture~ retextures every mesh with the art,
 shows a live preview, and writes a new `.glb` next to the original model.
 
-## What's new in v3
+## What's new in 3.1
 
-Everything learned from three months of building 3D worlds went back into the tool.
+- **Works on models with no UVs.** TRI, baking and mixing used to fall back to BOX when a
+  part had no UV layout. Now it gets a fresh one. Tiled and stacked layouts do too.
+- **The file looks like the preview.** Mirrored parts, vertex colours, double-sided and
+  cut-out materials, skinned models and the model's own roughness all survive export.
+  Animated models export in their rest pose, whatever frame was on screen.
+- **DRAPE is tied, not hooped.** Cords are a taut hull round the piece. DISSOLVE has
+  smooth holes, and flat-colour art no longer vanishes in it.
+- **CYL keeps the painting's proportions** on tall and squat models.
+- **Undo and redo**, a parts bar to choose the art on a part (or leave it original), a
+  backdrop switch, a first projection picked from the model's shape, and an export button
+  that never scrolls away. Works on a phone and with a keyboard.
+- **Plain errors.** A damaged file, or one with nothing to paint, says so and leaves the
+  current model alone.
+- **The desktop page is isolated.** It has no Node access. A small preload lets it read
+  files you open and write `.glb` and `.png` beside them, or in Downloads.
 
-- **One painting across the whole model.** Projections run in model space, not per
-  part. A lantern's post, chain and cage used to get three paintings at three scales;
-  now one painting runs across all of them at one density.
-- **BOX no longer shatters dense scans.** It picks its axis per *region*: normals are
-  smoothed over the mesh and each triangle follows a majority vote of its corners. It
-  also reads the right way round on every face (v2 mirrored the back, left and bottom).
-- **TRI (triplanar)**: three projections blended softly, baked into the model's own UVs.
-  The answer to box seams on organic forms.
-- **VIEW**: a projector at the camera. Orbit to an angle, hit AIM, and the painting lands
-  whole and upright on whatever you were looking at.
-- **True proportions.** Paintings keep their aspect ratio instead of being squeezed to
-  the bounding box. CYL wraps a whole number of times so it stays seamless, and its seam
-  sits at the back. The old stretch is one click away.
-- **Placement dials**: TILES (scales about the centre), TURN, SHIFT. They preview live.
-- **BAKE into the model's own UVs** on the GPU, with island dilation so mipmaps never
-  bleed. The mesh stays whole, its relief maps still line up, and the art can be mixed
-  into the original surface (REPLACE, STAIN, OVERLAY, MIX). Overlapping (mirrored) UVs
-  are detected and flagged.
-- **Surfaces**: MATTE, SATIN, GLOSS (clearcoat), METAL, FABRIC (sheen), AS IS. IMPASTO
-  raises the painting's own brushwork into a normal map. KEEP ORIGINAL RELIEF MAPS keeps
-  the model's normal and occlusion maps under the art. All of it exports as standard glTF
-  (KHR_materials_clearcoat, KHR_materials_sheen).
-- **Parts.** Drop up to six pieces of art. Click any part of the model to cycle it through
-  them and finally back to its ORIGINAL material (keep the glass of a lantern as glass).
-- **DRAPE and DISSOLVE, fixed.** Long edges are subdivided first (a box with eight corners
-  cannot bend), DRAPE smooths with Taubin passes that do not shrink (v2 collapsed thin
-  parts to nothing) and pins open edges, and DISSOLVE melts through one smooth field so a
-  bottle cap no longer floats off its bottle.
-- **Viewport**: Khronos PBR Neutral tone mapping (keeps the painting's colours), a soft key
-  shadow and contact shadow, hold SPACE or BEFORE to compare with the original, SPIN.
-- **Export**: texture size cap (1K, 2K, 4K), NORMALIZE (1 m, on the floor, centred), a
-  transparent PNG snapshot, and the settings written into the file under
-  `extras.mtexture` so every output says how it was made.
-- **One codebase.** `docs/` is the app for both the browser and the desktop. The desktop
-  loads three from `node_modules` (works offline), the browser from a CDN. The engine can
-  no longer drift between the two.
+v3.0 brought one painting across the whole model, TRI, VIEW, placement dials, UV baking,
+surfaces, parts and one codebase for browser and desktop.
 
 ## Use it in the browser
 
 **https://0xmlow.github.io/mtexture/**: the same tool, nothing to install. Drop a model and
-your art; it wraps them, and SPIT IT OUT downloads the new `.glb`. Files never leave your
+your art; it wraps them, and **Spit it out** downloads the new `.glb`. Files never leave your
 computer. For a `.gltf`, drop its `.bin` and texture files in the same drop. HEIC art works
 in Safari; elsewhere, export it as JPG or PNG first.
 
@@ -78,10 +58,12 @@ and sign again.
 
 1. Add a 3D model (`.glb`, `.gltf`, `.fbx`) and one or more pieces of art (`.jpg`, `.png`,
    `.heic`, `.webp`). Drag them anywhere into the window, or click a slot.
-2. Pick a PROJECTION and a TREATMENT, then dress it: placement, surface, bake.
-3. Click parts of the model to give them different art, or their original material.
+2. Pick a projection and a treatment, then dress it: placement, surface, mix.
+3. Click a part of the model to give it different art, or leave it original.
 4. On the desktop every settled change is saved next to the model (turn that off under
-   EXPORT); in the browser, SPIT IT OUT downloads.
+   File); in the browser, **Spit it out** downloads.
+
+Hold the space bar to see the original. ⌘Z undoes, ⇧⌘Z redoes.
 
 Output name: `{model}__wrapped-in__{art}.MTexture.glb`, with `__drape` or `__dissolve`
 appended when the treatment is not SKIN. It never overwrites a file it did not create this
@@ -89,22 +71,22 @@ session; it adds `-2`, `-3`, and so on instead.
 
 ## Projection: how the art maps onto the surface
 
-- **NATIVE**: the model's own UV layout. Meshes with no UVs fall back to BOX.
+- **NATIVE**: the model's own UV layout. Parts with no UVs use BOX.
 - **BOX**: six sides, the axis chosen by region. Good for hard-surface pieces.
 - **TRI**: three sides blended, baked into the model's UVs. Best on scans and organic forms.
-  Needs a UV layout; without one it falls back to BOX and says so.
+  Parts without a clean UV layout get a fresh one.
 - **CYL**: a label round the vertical axis. Bottles, vases, lanterns.
 - **SPHERE**: a globe. Wide (2:1) art reads best.
-- **PLANAR**: one flat projection, the whole painting once. AUTO goes down the thinnest
+- **FLAT** (`planar`): one flat projection, the whole painting once. AUTO goes down the thinnest
   axis; FRONT, SIDE and TOP choose. The most legible option when the art must stay readable.
-- **VIEW**: a projector at the camera. AIM FROM HERE re-aims it.
+- **VIEW**: a projector at the camera. Aim from here re-aims it.
 
 ## Treatment: what happens to the object itself
 
 - **SKIN**: the art on the object, form untouched.
 - **DRAPE**: Christo, in software. The surface is subdivided, inflated slightly, smoothed
   hard so it spans its own hollows the way cloth does, wrinkled with low-frequency noise,
-  and cinched with cords traced round the widest points. Finishes as FABRIC by default.
+  and tied with cords pulled taut round the largest part. Finishes as FABRIC by default.
 - **DISSOLVE**: the painting eats the object. The form sags (the top more than the base)
   and the artwork's dark passages are clipped out of the surface: a fixed 24% of it, so a
   whole series loses the same fraction however dark each painting is.
@@ -122,7 +104,7 @@ describes the final draped or melted form.
   channel of the base colour (glTF has no alpha map), exported as `alphaMode: MASK`.
 - **Textures export as JPEG** (q 0.92) except where alpha matters. Projected geometry is
   re-indexed before export.
-- **Baked files are bigger** when KEEP ORIGINAL RELIEF MAPS or STAIN carries the model's own
+- **Baked files are bigger** when Keep the model's own relief carries the model's own
   textures along. Use the 1K or 2K cap for distribution.
 
 ## Testing
@@ -134,9 +116,13 @@ npx electron . --test <model> <art> [native|box|triplanar|cylinder|sphere|planar
 `MTEXTURE_SHOT=/path.png` saves a screenshot, `MTEXTURE_DEBUG=/path.txt` logs each wrap,
 and `MTEXTURE_OPTS='{"bake":true,"finish":"gloss"}'` passes any batch job field.
 
-`node tools/verify.mjs <outDir> <art> <model> [model ...]` runs fourteen cases per model
-(every projection, bake, stain, gloss and impasto, both treatments, normalize), checks
-every output parses, and saves a screenshot of each. `CASES=box,tri` narrows it.
+`npm test` covers the engine's geometry without a window.
+
+`node tools/verify.mjs <outDir> <art> [model ...]` runs fifteen cases per model (every
+projection, bake, keep, stain, gloss and impasto, both treatments, normalize). Each written
+file is inspected, reopened and photographed next to the preview; it fails if they differ.
+With no models it builds seven awkward ones: mirrored, no UVs, no normals, vertex colours,
+tiled, rigged and Z-up. `CASES=box,tri` narrows it, `JOBS=2` limits the windows.
 
 ## Batch
 
@@ -163,17 +149,24 @@ one painting per model): add `"fit": "stretch"` to get closer to old batches.
 
 ```
 main.js            Electron shell: window, file dialogs, --test and --batch
-docs/index.html    the page (browser and desktop)
-docs/app.js        viewport, controls, parts, hooks
+preload.js         the only code with disk access; the page sees `mtDesk`
+docs/index.html    the page (browser and desktop), docs/style.css its look
+docs/app.js        state, the work queue, undo, parts, controls
+docs/stage.js      viewport, camera, framing, snapshot
+docs/load.js       opening and releasing models and art
 docs/platform.js   the only file that knows browser from desktop
-docs/engine/       the wrap: project.js, bake.js, surface.js, wraplab.js, wrap.js, glb.js
-tools/verify.mjs   the headless test matrix
+docs/engine/       the wrap: prepare, project, atlas, bake, surface, wraplab, wrap, glb
+docs/selfcheck.js  test mode only: reopens the written file and compares it
+tools/verify.mjs   the headless test matrix, tools/fixtures.mjs its awkward models
+test/              engine unit tests
+AUDIT.md           what each review found, what changed, what was turned down
 ```
 
 ## Stack and credits
 
 Electron + [three.js](https://threejs.org/) 0.185. Display face is
-[Syne](https://fonts.google.com/specimen/Syne) (SIL Open Font License). Logo, evil eye and
+[Syne](https://fonts.google.com/specimen/Syne) and text is
+[Archivo](https://fonts.google.com/specimen/Archivo), both SIL Open Font License. Logo, evil eye and
 blossom marks are MLow brand assets.
 
 ## Implementation notes, for whoever touches the engine next
@@ -186,3 +179,9 @@ blossom marks are MLow brand assets.
   them apart and the dissolve mask survives it.
 - The browser pane in the Claude app can show stale frames; check state through
   `window.__mt` before trusting a screenshot.
+- COLOR_0 multiplies the base colour in every glTF viewer, whatever the material says. Drop
+  it from anything repainted.
+- glTF's v runs down, so a tangent-space normal map without tangents needs a negative y scale.
+- three's shadow pass keeps the last texture it saw. Never shrink a released picture to zero.
+- After a crash macOS asks whether to reopen Electron's windows, and headless runs hang behind
+  it. `tools/verify.mjs` passes `-ApplePersistenceIgnoreState YES`.
