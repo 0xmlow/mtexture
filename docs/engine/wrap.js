@@ -9,9 +9,9 @@ import { fromCorners, worldPositions, worldNormals, restMatrix, triCount } from 
 import { makeSurface, originalSurface, resolveFinish, impastoNormal } from './surface.js';
 
 export const NOTES = {
-  nouv: 'Some parts have no UVs of their own, so NATIVE used BOX there.',
+  nouv: 'Some parts have no UVs of their own, so Native used Box there.',
   atlas: 'Some parts had no clean UV layout to bake into, so they got a fresh one.',
-  noview: 'VIEW needs an aim: orbit to the angle you want and press AIM.',
+  noview: 'View needs an aim. Turn the model to the angle you want, then press Aim from here.',
 };
 
 export function canvasTexture(canvas, { srgb = true, mime = 'image/jpeg', anisotropy = 8 } = {}) {

@@ -56,6 +56,14 @@ export async function loadModel(item, companions = new Map()) {
   } finally { urls.forEach(u => URL.revokeObjectURL(u)); }
 }
 
+// three's shadow pass keeps pointing at the last texture it saw. Closing that picture would
+// have it upload one of no size, so a released picture is swapped for, or cut to, one pixel.
+const pixel = Object.assign(document.createElement('canvas'), { width: 1, height: 1 });
+function release(t) {
+  t.dispose();
+  if (t.image?.close) { t.image.close(); t.image = pixel; }
+}
+
 export function disposeModel(m) {
   const seen = new Set();
   const once = (x, fn) => { if (x && !seen.has(x)) { seen.add(x); fn(x); } };
@@ -63,7 +71,7 @@ export function disposeModel(m) {
     if (!o.isMesh) return;
     once(o.geometry, g => g.dispose());
     once(o.material, mat => {
-      for (const v of Object.values(mat)) if (v?.isTexture) once(v, t => { t.dispose(); t.image?.close?.(); });
+      for (const v of Object.values(mat)) if (v?.isTexture) once(v, release);
       mat.dispose();
     });
     if (o.isSkinnedMesh) once(o.skeleton, s => s.dispose());
@@ -92,5 +100,5 @@ export async function loadArt(item) {
   };
 }
 export function disposeArt(a) {
-  for (const t of [a.tex, a.dissolveTex, a.impastoTex]) if (t) { t.dispose(); t.image.width = t.image.height = 0; }
+  for (const t of [a.tex, a.dissolveTex, a.impastoTex]) if (t) { t.dispose(); t.image.width = t.image.height = 1; }
 }
