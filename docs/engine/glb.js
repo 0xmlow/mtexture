@@ -1,22 +1,27 @@
 // glb.js — write the wrapped model out as one .glb.
 import * as THREE from 'three';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+import * as TextureUtils from 'three/addons/utils/WebGLTextureUtils.js';
+import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 
-export const VERSION = '3.0.0';
+export const VERSION = '3.1.0';
 
+// root: the wrapped model in its REST pose, never the one the preview is animating (its
+// bones are mid-stride, and that stride would become the file's default pose).
 // opts: { animations, normalize, maxTextureSize, meta }
 // normalize: longest side 1 m, sitting on y = 0, centred. Outputs otherwise keep the
-// source's own size and units, which is right for a kit and wrong for a gallery
-// plinth that seats things by their bounding box.
+// source's own size and units, which is right for a kit and wrong for a gallery plinth
+// that seats things by their bounding box.
 export async function exportGLB(root, opts = {}) {
-  const parent = root.parent;
+  const copy = SkeletonUtils.clone(root); // same geometry and textures; the preview is never touched
+  copy.traverse(o => { delete o.userData.mtIndex; delete o.userData.mtCord; });
   const holder = new THREE.Group();
   holder.name = 'MTexture';
   holder.userData.mtexture = { version: VERSION, ...(opts.meta || {}) };
-  holder.add(root);
+  holder.add(copy);
+  holder.updateMatrixWorld(true);
   if (opts.normalize) {
-    holder.updateMatrixWorld(true);
-    const box = new THREE.Box3().setFromObject(root);
+    const box = new THREE.Box3().setFromObject(copy, true);
     if (!box.isEmpty()) {
       const size = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3());
       const k = 1 / Math.max(size.x, size.y, size.z, 1e-9);
@@ -24,25 +29,20 @@ export async function exportGLB(root, opts = {}) {
       holder.position.set(-c.x * k, -box.min.y * k, -c.z * k);
     }
   }
-  const exporter = new GLTFExporter();
-  const base = { binary: true, maxTextureSize: opts.maxTextureSize || Infinity };
-  try {
-    try {
-      return await exporter.parseAsync(holder, { ...base, animations: opts.animations || [] });
-    } catch (err) {
-      // some FBX clips do not survive re-export; keep the model, drop the clips
-      if (opts.animations && opts.animations.length) return await exporter.parseAsync(holder, base);
-      throw err;
-    }
-  } finally {
-    holder.remove(root);
-    if (parent) parent.add(root);
+  const run = animations => new GLTFExporter().setTextureUtils(TextureUtils)
+    .parseAsync(holder, { binary: true, maxTextureSize: opts.maxTextureSize || Infinity, animations });
+  const clips = opts.animations || [];
+  try { return { bytes: await run(clips), lostClips: false }; }
+  catch (err) {
+    // some FBX clips do not survive re-export; keep the model, drop the clips, say so
+    if (!clips.length) throw err;
+    return { bytes: await run([]), lostClips: true };
   }
 }
 
 // {model}__wrapped-in__{art}[__treatment].MTexture.glb, as it always was
 export function outputStem(modelName, artName, treatment) {
-  const clean = x => x.trim().replace(/\.[^.]+$/, '').replace(/[\/\\:*?"<>|]/g, '_');
+  const clean = x => x.trim().replace(/\.[^.]+$/, '').replace(/[\/\\:*?"<>|\x00-\x1f]/g, '_').slice(0, 90) || 'untitled';
   const suffix = treatment && treatment !== 'skin' ? `__${treatment}` : '';
   return `${clean(modelName)}__wrapped-in__${clean(artName)}${suffix}`;
 }

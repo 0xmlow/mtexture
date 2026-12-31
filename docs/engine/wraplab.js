@@ -1,7 +1,8 @@
-// wraplab.js — geometry + mask engine for ~M.Texture~
+// wraplab.js — the treatments: DRAPE, its cords, and DISSOLVE.
 // Everything here must survive GLTFExporter, so treatments are baked into geometry
 // and into an RGBA texture, never into a custom shader.
 import * as THREE from 'three';
+import { positionGroups, adjacency } from './mesh.js';
 
 // ---------- value noise (3D), enough for melt and wrinkle ----------
 function hash3(x, y, z) {
@@ -22,89 +23,75 @@ export function noise3(x, y, z) {
   return n * 2 - 1;
 }
 
-// ---------- topology ----------
-// Adjacency is built from POSITION, not from the index. mergeVertices() compares
-// every attribute, so a mesh carrying per-triangle projected UVs merges nothing —
-// each triangle stays its own island and "smoothing" just blows the model apart
-// into loose confetti. Co-located vertices are grouped and moved together instead,
-// which keeps the surface watertight while leaving the UV layout untouched.
-export function positionGroups(geo, tol) {
-  const pos = geo.attributes.position, n = pos.count;
-  const map = new Map(), gid = new Int32Array(n), members = [];
-  const q = 1 / Math.max(tol, 1e-9);
+// ---------- moving a surface without tearing it ----------
+const scaleOf = geo => {
+  geo.computeBoundingBox();
+  const s = geo.boundingBox.getSize(new THREE.Vector3());
+  return Math.max(s.x, s.y, s.z) || 1;
+};
+const groupsOf = (geo, S) => positionGroups(geo.attributes.position, S * 1e-5);
+
+// Normals after a deformation. Vertices split by a UV seam must keep sharing one normal
+// or the seam shows up as a crease. `was` holds the normals from before: vertices that
+// disagreed then (a hard edge) still disagree now; pass null to smooth everything.
+function renormal(geo, grp, was) {
+  const pos = geo.attributes.position, ix = geo.index.array, n = pos.count;
+  const face = new Float32Array(n * 3);
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  for (let i = 0; i + 2 < ix.length; i += 3) {
+    a.fromBufferAttribute(pos, ix[i]); b.fromBufferAttribute(pos, ix[i + 1]); c.fromBufferAttribute(pos, ix[i + 2]);
+    b.sub(a).cross(c.sub(a));
+    for (let j = 0; j < 3; j++) { const k = ix[i + j] * 3; face[k] += b.x; face[k + 1] += b.y; face[k + 2] += b.z; }
+  }
+  const head = new Int32Array(grp.G).fill(-1), next = new Int32Array(n), out = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) { next[i] = head[grp.gid[i]]; head[grp.gid[i]] = i; }
   for (let i = 0; i < n; i++) {
-    const k = Math.round(pos.getX(i)*q) + ',' + Math.round(pos.getY(i)*q) + ',' + Math.round(pos.getZ(i)*q);
-    let g = map.get(k);
-    if (g === undefined) { g = members.length; map.set(k, g); members.push([]); }
-    gid[i] = g; members[g].push(i);
-  }
-  return { gid, members };
-}
-
-export function groupAdjacency(geo, gid) {
-  const idx = geo.index ? geo.index.array : null;
-  const count = geo.index ? geo.index.count : geo.attributes.position.count;
-  const at = i => (idx ? idx[i] : i);
-  const nb = new Map();
-  const add = (a, b) => {
-    if (a === b) return;
-    let s = nb.get(a); if (!s) { s = new Set(); nb.set(a, s); } s.add(b);
-  };
-  for (let i = 0; i + 2 < count; i += 3) {
-    const a = gid[at(i)], b = gid[at(i+1)], c = gid[at(i+2)];
-    add(a,b); add(a,c); add(b,a); add(b,c); add(c,a); add(c,b);
-  }
-  return nb;
-}
-
-// Taubin smoothing: a shrink step (lambda) and an inflate step (mu) per pass, so
-// the surface loses its detail without losing its volume. Plain Laplacian smoothing
-// (v2) shrank every low-poly part toward a point: the lantern post vanished.
-// Open edges are pinned, or a bottle with an open label band pulls apart.
-function taubin(geo, grp, nb, iterations, lambda = 0.6, mu = -0.63) {
-  const pos = geo.attributes.position, { members } = grp, G = members.length;
-  const gx = new Float32Array(G), gy = new Float32Array(G), gz = new Float32Array(G);
-  for (let g = 0; g < G; g++) {
-    const i = members[g][0];
-    gx[g] = pos.getX(i); gy[g] = pos.getY(i); gz[g] = pos.getZ(i);
-  }
-  const pinned = boundaryGroups(geo, grp.gid, G);
-  const nx = new Float32Array(G), ny = new Float32Array(G), nz = new Float32Array(G);
-  const step = factor => {
-    for (let g = 0; g < G; g++) {
-      const s = nb.get(g);
-      if (pinned[g] || !s || !s.size) { nx[g] = gx[g]; ny[g] = gy[g]; nz[g] = gz[g]; continue; }
-      let sx = 0, sy = 0, sz = 0;
-      for (const m of s) { sx += gx[m]; sy += gy[m]; sz += gz[m]; }
-      const k = 1 / s.size;
-      nx[g] = gx[g] + (sx*k - gx[g]) * factor;
-      ny[g] = gy[g] + (sy*k - gy[g]) * factor;
-      nz[g] = gz[g] + (sz*k - gz[g]) * factor;
+    let x = 0, y = 0, z = 0;
+    for (let k = head[grp.gid[i]]; k !== -1; k = next[k]) {
+      if (was && was[i * 3] * was[k * 3] + was[i * 3 + 1] * was[k * 3 + 1] + was[i * 3 + 2] * was[k * 3 + 2] < 0.94) continue;
+      x += face[k * 3]; y += face[k * 3 + 1]; z += face[k * 3 + 2];
     }
-    gx.set(nx); gy.set(ny); gz.set(nz);
+    const L = Math.hypot(x, y, z);
+    if (L > 0) { out[i * 3] = x / L; out[i * 3 + 1] = y / L; out[i * 3 + 2] = z / L; } else out[i * 3 + 1] = 1;
+  }
+  geo.setAttribute('normal', new THREE.BufferAttribute(out, 3));
+}
+
+function alongNormals(geo, grp, fn) {
+  const pos = geo.attributes.position, nrm = geo.attributes.normal, N = new Float32Array(grp.G * 3), D = new Float32Array(grp.G);
+  for (let i = 0; i < pos.count; i++) { const g = grp.gid[i] * 3; N[g] += nrm.getX(i); N[g + 1] += nrm.getY(i); N[g + 2] += nrm.getZ(i); }
+  for (let g = 0; g < grp.G; g++) {
+    const i = grp.first[g], L = Math.hypot(N[g * 3], N[g * 3 + 1], N[g * 3 + 2]) || 1;
+    D[g] = fn(pos.getX(i), pos.getY(i), pos.getZ(i)) / L;
+  }
+  for (let i = 0; i < pos.count; i++) {
+    const g = grp.gid[i], d = D[g];
+    pos.setXYZ(i, pos.getX(i) + N[g * 3] * d, pos.getY(i) + N[g * 3 + 1] * d, pos.getZ(i) + N[g * 3 + 2] * d);
+  }
+}
+
+// Taubin smoothing: a shrink step (lambda) and an inflate step (mu) per pass, so the
+// surface loses its detail without losing its volume. Open edges are pinned, or a
+// bottle with an open label band pulls apart.
+function taubin(geo, grp, iterations, lambda = 0.6, mu = -0.63) {
+  const pos = geo.attributes.position, { gid, G, first } = grp;
+  const { start, end, list, open } = adjacency(geo.index.array, gid, G);
+  let cur = new Float32Array(G * 3), nxt = new Float32Array(G * 3);
+  for (let g = 0; g < G; g++) { cur[g * 3] = pos.getX(first[g]); cur[g * 3 + 1] = pos.getY(first[g]); cur[g * 3 + 2] = pos.getZ(first[g]); }
+  const step = f => {
+    for (let g = 0; g < G; g++) {
+      const o = g * 3, n = end[g] - start[g];
+      if (open[g] || !n) { nxt[o] = cur[o]; nxt[o + 1] = cur[o + 1]; nxt[o + 2] = cur[o + 2]; continue; }
+      let x = 0, y = 0, z = 0;
+      for (let k = start[g]; k < end[g]; k++) { const m = list[k] * 3; x += cur[m]; y += cur[m + 1]; z += cur[m + 2]; }
+      nxt[o] = cur[o] + (x / n - cur[o]) * f;
+      nxt[o + 1] = cur[o + 1] + (y / n - cur[o + 1]) * f;
+      nxt[o + 2] = cur[o + 2] + (z / n - cur[o + 2]) * f;
+    }
+    [cur, nxt] = [nxt, cur];
   };
   for (let it = 0; it < iterations; it++) { step(lambda); step(mu); }
-  for (let g = 0; g < G; g++)
-    for (const i of members[g]) pos.setXYZ(i, gx[g], gy[g], gz[g]);
-  pos.needsUpdate = true;
-  geo.computeVertexNormals();
-  return geo;
-}
-
-// groups on an open edge: an edge (by position) used by exactly one triangle
-function boundaryGroups(geo, gid, G) {
-  const idx = geo.index ? geo.index.array : null;
-  const count = geo.index ? geo.index.count : geo.attributes.position.count;
-  const at = i => gid[idx ? idx[i] : i];
-  const uses = new Map();
-  const key = (a, b) => (a < b ? a * G + b : b * G + a);
-  for (let i = 0; i + 2 < count; i += 3) {
-    const a = at(i), b = at(i + 1), c = at(i + 2);
-    for (const k of [key(a, b), key(b, c), key(c, a)]) uses.set(k, (uses.get(k) || 0) + 1);
-  }
-  const pinned = new Uint8Array(G);
-  for (const [k, n] of uses) if (n === 1) { pinned[Math.floor(k / G)] = 1; pinned[k % G] = 1; }
-  return pinned;
+  for (let i = 0; i < pos.count; i++) { const g = gid[i] * 3; pos.setXYZ(i, cur[g], cur[g + 1], cur[g + 2]); }
 }
 
 // Split every edge longer than maxEdge until none are (or the triangle budget runs
@@ -115,11 +102,6 @@ function boundaryGroups(geo, gid, G) {
 export function subdivide(geo, maxEdge, maxTris = 250000) {
   if (Object.keys(geo.morphAttributes || {}).length) return geo;
   let g = geo;
-  if (!g.index) {
-    const n = g.attributes.position.count, ix = new Uint32Array(n);
-    for (let i = 0; i < n; i++) ix[i] = i;
-    g.setIndex(new THREE.BufferAttribute(ix, 1));
-  }
   const names = Object.keys(g.attributes);
   for (let pass = 0; pass < 8; pass++) {
     const idx = g.index.array, pos = g.attributes.position;
@@ -183,114 +165,84 @@ export function subdivide(geo, maxEdge, maxTris = 250000) {
   return g;
 }
 
-function alongNormals(geo, grp, fn) {
-  const pos = geo.attributes.position, nrm = geo.attributes.normal;
-  for (const g of grp.members) {
-    let nx = 0, ny = 0, nz = 0;
-    for (const i of g) { nx += nrm.getX(i); ny += nrm.getY(i); nz += nrm.getZ(i); }
-    const L = Math.hypot(nx, ny, nz) || 1; nx /= L; ny /= L; nz /= L;
-    const i0 = g[0];
-    const d = fn(pos.getX(i0), pos.getY(i0), pos.getZ(i0));
-    if (!d) continue;
-    for (const i of g) pos.setXYZ(i, pos.getX(i) + nx*d, pos.getY(i) + ny*d, pos.getZ(i) + nz*d);
-  }
-  pos.needsUpdate = true;
-  geo.computeVertexNormals();
-  return geo;
-}
-
-export function scaleOf(geo) {
-  geo.computeBoundingBox();
-  const s = geo.boundingBox.getSize(new THREE.Vector3());
-  return Math.max(s.x, s.y, s.z) || 1;
-}
-
 // ---------- DRAPE ----------
 // Christo, in software. Inflate the surface, then smooth it hard so it spans the
 // hollows the way real cloth does. Done on the model's own topology rather than a
 // separate shell, so its silhouette and UVs both survive.
-export function drape(geo, amount = 1) {
-  const S0 = scaleOf(geo);
-  const g = subdivide(geo, S0 / 48);
-  if (!g.attributes.normal) g.computeVertexNormals();
-  const S = scaleOf(g);
-  const grp = positionGroups(g, S * 1e-5);
-  const nb = groupAdjacency(g, grp.gid);
+// L: the whole model's size in this part's units; budget: triangles this part may reach.
+export function drape(geo, amount = 1, L = 0, budget = 250000) {
+  const g = subdivide(geo, Math.max(scaleOf(geo) / 48, L / 160), budget);
+  const S = scaleOf(g), grp = groupsOf(g, S);
   alongNormals(g, grp, () => S * 0.020 * amount);
-  taubin(g, grp, nb, Math.round(10 * amount) + 6);
+  taubin(g, grp, Math.round(10 * amount) + 6);
+  renormal(g, grp, null);
   const f = 2.6 / S;
-  alongNormals(g, grp, (x, y, z) => noise3(x*f, y*f, z*f) * S * 0.013 * amount);
+  alongNormals(g, grp, (x, y, z) => noise3(x * f, y * f, z * f) * S * 0.013 * amount);
+  renormal(g, grp, null);
   return g;
 }
 
-// Cinch cords: slice the draped silhouette at three heights and run a tube through
-// the widest points, so the cord hugs the bundle instead of floating around it.
-export function cords(geo, opts = {}) {
-  const { rings = [0.24, 0.52, 0.78], segments = 96, radius = 0.011 } = opts;
-  geo.computeBoundingBox();
-  const bb = geo.boundingBox;
-  const size = bb.getSize(new THREE.Vector3());
-  const S = Math.max(size.x, size.y, size.z) || 1;
-  const cx = (bb.min.x + bb.max.x) / 2, cz = (bb.min.z + bb.max.z) / 2;
-  const pos = geo.attributes.position;
-  const out = [];
+// Cinch cords. A taut rope never dips into a hollow: at each height it follows the
+// convex hull of the cross-section, pushed out by its own thickness. P holds world
+// positions, so a model whose parts are stored lying down is still tied upright.
+export function cords(P, { rings = [0.24, 0.52, 0.78], radius = 0.0055 } = {}) {
+  const box = new THREE.Box3().setFromArray(P), size = box.getSize(new THREE.Vector3());
+  const S = Math.max(size.x, size.y, size.z) || 1, out = [];
   for (const t of rings) {
-    const y = bb.min.y + size.y * t, band = size.y * 0.10;
-    const best = new Float32Array(segments);
-    for (let i = 0; i < pos.count; i++) {
-      const py = pos.getY(i);
-      if (Math.abs(py - y) > band) continue;
-      const dx = pos.getX(i) - cx, dz = pos.getZ(i) - cz;
-      const r = Math.hypot(dx, dz);
-      let a = Math.atan2(dz, dx) / (Math.PI * 2); a = (a + 1) % 1;
-      const s = Math.min(segments - 1, Math.floor(a * segments));
-      if (r > best[s]) best[s] = r;
+    const y = box.min.y + size.y * t;
+    let pts = [];
+    for (let band = 0.02; band <= 0.1 && pts.length < 12; band *= 1.6) {
+      pts = [];
+      for (let i = 0; i < P.length; i += 3) if (Math.abs(P[i + 1] - y) <= size.y * band) pts.push([P[i], P[i + 2]]);
     }
-    // fill any empty slots from their neighbours so the curve stays closed
-    let seen = best.some(v => v > 0);
-    if (!seen) continue;
-    for (let pass = 0; pass < 3; pass++)
-      for (let s = 0; s < segments; s++)
-        if (best[s] === 0) best[s] = Math.max(best[(s + 1) % segments], best[(s - 1 + segments) % segments]);
-    const pts = [];
-    for (let s = 0; s < segments; s++) {
-      const a = (s / segments) * Math.PI * 2;
-      const r = best[s] * 1.012 + S * 0.004;
-      pts.push(new THREE.Vector3(cx + Math.cos(a) * r, y, cz + Math.sin(a) * r));
+    const hull = convexHull(pts);
+    if (hull.length < 3) continue;
+    const r = S * (radius + 0.003), ring = [];
+    for (let k = 0; k < 180; k++) { // offset hull: its support point in each direction, plus the rope
+      const a = k / 180 * Math.PI * 2, cx = Math.cos(a), cz = Math.sin(a);
+      let best = hull[0], bd = -Infinity;
+      for (const h of hull) { const d = h[0] * cx + h[1] * cz; if (d > bd) { bd = d; best = h; } }
+      ring.push(new THREE.Vector3(best[0] + cx * r, y, best[1] + cz * r));
     }
-    const curve = new THREE.CatmullRomCurve3(pts, true, 'catmullrom', 0.4);
-    out.push(new THREE.TubeGeometry(curve, segments, S * radius * 0.5, 8, true));
+    const line = new THREE.CurvePath();
+    ring.forEach((p, k) => { const q = ring[(k + 1) % ring.length]; if (p.distanceTo(q) > S * 1e-6) line.add(new THREE.LineCurve3(p, q)); });
+    const even = line.getSpacedPoints(96).slice(0, -1);
+    out.push(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(even, true), 128, S * radius, 8, true));
   }
   return out;
 }
 
+function convexHull(pts) { // Andrew's monotone chain
+  pts.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const half = list => {
+    const h = [];
+    for (const p of list) { while (h.length > 1 && cross(h[h.length - 2], h[h.length - 1], p) <= 0) h.pop(); h.push(p); }
+    return h.slice(0, -1);
+  };
+  return [...half(pts), ...half(pts.reverse())];
+}
+
 // ---------- DISSOLVE ----------
-// The form melts. Every vertex moves through ONE smooth field (mostly down, the
-// top more than the base, plus a slow sideways drift) rather than along its own
-// normal: v2 pushed each shell along its own normals, so a bottle cap floated off
-// its bottle and hard corners grew spikes. Noise scale is feature SIZE relative to
-// the object: anything small covers the surface in bumps instead of melting it.
-export function dissolveGeometry(geo, amount = 1) {
-  const S0 = scaleOf(geo);
-  const g = subdivide(geo, S0 / 48, 150000);
-  if (!g.attributes.normal) g.computeVertexNormals();
-  g.computeBoundingBox();
-  const bb = g.boundingBox, S = scaleOf(g), H = (bb.max.y - bb.min.y) || S;
-  const pos = g.attributes.position;
-  const f1 = 0.62 / S, f2 = 1.6 / S;
+// The form melts. Every vertex of every part moves through ONE smooth field in the
+// model's own space (mostly down, the top more than the base, plus a slow sideways
+// drift), so a bottle cap stays on its bottle and "down" is down whichever way a part
+// happens to be stored. M takes the part to model space; frame is the whole model.
+export function dissolveGeometry(geo, amount, M, frame, budget = 150000) {
+  const g = subdivide(geo, frame.L / (M.getMaxScaleOnAxis() || 1) / 48, budget);
+  const grp = groupsOf(g, scaleOf(g)), was = g.attributes.normal.array.slice();
+  const pos = g.attributes.position, S = frame.L, H = frame.size.y, base = frame.box.min.y;
+  const inv = M.clone().invert(), v = new THREE.Vector3(), f1 = 0.62 / S, f2 = 1.6 / S;
   for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-    const h = (y - bb.min.y) / H;                       // 0 at the base, 1 at the top
-    const sag = (0.6 + 0.4 * noise3(x*f1, y*f1 + 7.1, z*f1)) * h * h;
-    const dx = noise3(x*f1 + 3.3, y*f1, z*f1) + 0.35 * noise3(x*f2, y*f2, z*f2 + 1.7);
-    const dz = noise3(x*f1, y*f1, z*f1 + 5.9) + 0.35 * noise3(x*f2 + 2.2, y*f2, z*f2);
-    pos.setXYZ(i,
-      x + dx * S * 0.045 * amount * h,
-      y - sag * H * 0.16 * amount,
-      z + dz * S * 0.045 * amount * h);
+    v.fromBufferAttribute(pos, i).applyMatrix4(M);
+    const { x, y, z } = v, h = THREE.MathUtils.clamp((y - base) / H, 0, 1); // 0 at the base, 1 at the top
+    const sag = (0.6 + 0.4 * noise3(x * f1, y * f1 + 7.1, z * f1)) * h * h;
+    const dx = noise3(x * f1 + 3.3, y * f1, z * f1) + 0.35 * noise3(x * f2, y * f2, z * f2 + 1.7);
+    const dz = noise3(x * f1, y * f1, z * f1 + 5.9) + 0.35 * noise3(x * f2 + 2.2, y * f2, z * f2);
+    v.set(x + dx * S * 0.045 * amount * h, y - sag * H * 0.16 * amount, z + dz * S * 0.045 * amount * h).applyMatrix4(inv);
+    pos.setXYZ(i, v.x, v.y, v.z);
   }
-  pos.needsUpdate = true;
-  g.computeVertexNormals();
+  renormal(g, grp, was);
   return g;
 }
 
@@ -307,35 +259,31 @@ export function bakeDissolveTexture(artCanvas, coverage = 0.24) {
   sc.filter = 'none';
   const sd = sc.getImageData(0, 0, N, N).data;
 
+  // Dark passages go first. The whisper of noise breaks ties: a painting with one flat
+  // colour would otherwise pass or fail the threshold all at once and vanish entirely.
   const lum = new Float32Array(N * N);
-  for (let i = 0; i < N * N; i++)
-    lum[i] = 0.2126*sd[i*4] + 0.7152*sd[i*4+1] + 0.0722*sd[i*4+2];
-  // fixed coverage, so every object in a series loses the same fraction no matter
-  // how dark its painting happens to be
-  const sorted = Float32Array.from(lum).sort();
-  const thr = sorted[Math.floor(sorted.length * coverage)];
-
-  const mask = sc.createImageData(N, N);
-  for (let i = 0; i < N * N; i++) {
-    const v = lum[i] > thr ? 255 : 0;
-    mask.data[i*4] = mask.data[i*4+1] = mask.data[i*4+2] = v;
-    mask.data[i*4+3] = 255;
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const i = y * N + x;
+    lum[i] = 0.2126 * sd[i * 4] + 0.7152 * sd[i * 4 + 1] + 0.0722 * sd[i * 4 + 2] + 6 * noise3(x / 14, y / 14, 0.5);
   }
-  sc.putImageData(mask, 0, 0);
+  // a fixed share, so every object in a series loses the same amount however dark its
+  // painting happens to be
+  const thr = Float32Array.from(lum).sort()[Math.floor(N * N * coverage)];
 
   const out = document.createElement('canvas');
   out.width = W; out.height = H;
   const oc = out.getContext('2d', { willReadFrequently: true });
   oc.drawImage(artCanvas, 0, 0);
-  oc.imageSmoothingEnabled = false;
-  const up = document.createElement('canvas');
-  up.width = W; up.height = H;
-  const uc = up.getContext('2d', { willReadFrequently: true });
-  uc.imageSmoothingEnabled = false;
-  uc.drawImage(small, 0, 0, W, H);
-  const ud = uc.getImageData(0, 0, W, H).data;
-  const od = oc.getImageData(0, 0, W, H);
-  for (let i = 0; i < W * H; i++) od.data[i*4+3] = ud[i*4] > 127 ? 255 : 0;
+  const od = oc.getImageData(0, 0, W, H), px = od.data;
+  // interpolate the field, then cut: cutting first left 32-pixel stairs along every hole
+  for (let y = 0; y < H; y++) {
+    const fy = Math.max(0, Math.min(N - 1, (y + 0.5) / H * N - 0.5)), y0 = Math.floor(fy), y1 = Math.min(N - 1, y0 + 1), ty = fy - y0;
+    for (let x = 0; x < W; x++) {
+      const fx = Math.max(0, Math.min(N - 1, (x + 0.5) / W * N - 0.5)), x0 = Math.floor(fx), x1 = Math.min(N - 1, x0 + 1), tx = fx - x0;
+      const l = (lum[y0 * N + x0] * (1 - tx) + lum[y0 * N + x1] * tx) * (1 - ty) + (lum[y1 * N + x0] * (1 - tx) + lum[y1 * N + x1] * tx) * ty;
+      px[(y * W + x) * 4 + 3] = l > thr ? 255 : 0;
+    }
+  }
   oc.putImageData(od, 0, 0);
   return out;
 }

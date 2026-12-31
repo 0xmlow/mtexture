@@ -1,11 +1,12 @@
 {
   "name": "m-texture",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "~M.Texture~ wrap 3D assets in 2D art",
   "main": "main.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
-    "start": "electron ."
+    "test": "node --test test/*.test.mjs",
+    "start": "electron .",
+    "verify": "node tools/verify.mjs"
   },
   "keywords": [],
   "author": "",

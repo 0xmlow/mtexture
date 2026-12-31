@@ -1,20 +1,17 @@
-// wrap.js — one model, one or more paintings, one wrapped clone. No file I/O here:
-// the desktop app, the web page and batch mode all call the same function, so the
-// engine can never drift between them again.
+// wrap.js — one model, one or more paintings, one wrapped clone. No file I/O here: the
+// desktop app, the web page and batch mode all call the same function.
 import * as THREE from 'three';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
-import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { drape, cords, dissolveGeometry, bakeDissolveTexture } from './wraplab.js';
-import { modelFrame, project, uvBakeable } from './project.js';
-import { bakeMesh } from './bake.js';
+import { modelFrame, project, placement, placed, regions } from './project.js';
+import { makeAtlas, uvProblem } from './atlas.js';
+import { fromCorners, worldPositions, worldNormals, restMatrix, triCount } from './mesh.js';
 import { makeSurface, originalSurface, resolveFinish, impastoNormal } from './surface.js';
 
 export const NOTES = {
-  nouv: 'NO UV LAYOUT ON SOME PARTS: TRIPLANAR AND BAKE NEED ONE. THOSE PARTS USED BOX.',
-  tiled: 'SOME UVs TILE PAST 0..1, SO THEY CANNOT BE BAKED. THOSE PARTS WERE PROJECTED DIRECTLY.',
-  keep: 'ORIGINAL MAPS ONLY LINE UP WITH NATIVE OR BAKED UVs. TURN ON BAKE TO KEEP THEM.',
-  overlap: 'UV ISLANDS OVERLAP (MIRRORED PARTS): THE BAKED ART REPEATS THERE.',
-  noview: 'VIEW PROJECTION NEEDS AN AIM. ORBIT TO THE ANGLE YOU WANT AND HIT AIM.',
+  nouv: 'Some parts have no UVs of their own, so NATIVE used BOX there.',
+  atlas: 'Some parts had no clean UV layout to bake into, so they got a fresh one.',
+  noview: 'VIEW needs an aim: orbit to the angle you want and press AIM.',
 };
 
 export function canvasTexture(canvas, { srgb = true, mime = 'image/jpeg', anisotropy = 8 } = {}) {
@@ -29,168 +26,245 @@ export function canvasTexture(canvas, { srgb = true, mime = 'image/jpeg', anisot
 
 // Per-art derived textures, made once and kept on the art record.
 function dissolveTexOf(art, anisotropy) {
-  if (!art.dissolveTex) art.dissolveTex = canvasTexture(bakeDissolveTexture(art.canvas, 0.24), { mime: 'image/png', anisotropy });
-  return art.dissolveTex;
+  return (art.dissolveTex ||= canvasTexture(bakeDissolveTexture(art.canvas, 0.24), { mime: 'image/png', anisotropy }));
 }
 function impastoOf(art, anisotropy) {
-  if (!art.impastoTex) art.impastoTex = canvasTexture(impastoNormal(art.canvas), { srgb: false, anisotropy });
-  return art.impastoTex;
+  return (art.impastoTex ||= canvasTexture(impastoNormal(art.canvas), { srgb: false, anisotropy }));
 }
 
-function worldArea(geo, M) {
-  const pos = geo.attributes.position, idx = geo.index;
-  const n = idx ? idx.count : pos.count;
-  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+// Everything worth keeping between wraps of one model. Treatments and projections are
+// the slow parts; placement and finish changes reuse both.
+export class WrapCache {
+  constructor(base) { this.base = base; this.key = null; this.parts = new Map(); this.frame = null; this.clones = new Map(); }
+  dispose() {
+    for (const p of this.parts.values()) p.bakes?.forEach(b => b.geo.dispose());
+    for (const t of this.clones.values()) t.dispose();
+    this.parts.clear(); this.clones.clear();
+  }
+  // the same map read through another UV set (glTF allows one per texture)
+  onChannel(tex, ch) {
+    if (!tex || tex.channel === ch) return tex;
+    const k = tex.uuid + '|' + ch;
+    if (!this.clones.has(k)) { const c = tex.clone(); c.channel = ch; this.clones.set(k, c); }
+    return this.clones.get(k);
+  }
+}
+
+function areaOf(index, P) {
   let area = 0;
-  for (let i = 0; i + 2 < n; i += 3) {
-    a.fromBufferAttribute(pos, idx ? idx.getX(i) : i).applyMatrix4(M);
-    b.fromBufferAttribute(pos, idx ? idx.getX(i + 1) : i + 1).applyMatrix4(M);
-    c.fromBufferAttribute(pos, idx ? idx.getX(i + 2) : i + 2).applyMatrix4(M);
-    area += b.sub(a).cross(c.sub(a)).length() / 2;
+  for (let i = 0; i + 2 < index.length; i += 3) {
+    const a = index[i] * 3, b = index[i + 1] * 3, c = index[i + 2] * 3;
+    const x1 = P[b] - P[a], y1 = P[b + 1] - P[a + 1], z1 = P[b + 2] - P[a + 2], x2 = P[c] - P[a], y2 = P[c + 1] - P[a + 1], z2 = P[c + 2] - P[a + 2];
+    area += Math.hypot(y1 * z2 - z1 * y2, z1 * x2 - x1 * z2, x1 * y2 - y1 * x2) / 2;
   }
   return area;
 }
 
-const pow2 = v => 2 ** Math.round(Math.log2(Math.max(1, v)));
+function makePart(obj, geo) {
+  const index = geo.index.array, P = worldPositions(obj, geo), mirrored = restMatrix(obj).determinant() < 0;
+  let reg = null;
+  return {
+    geo, index, P, uv: geo.attributes.uv ? geo.attributes.uv.array : null, area: areaOf(index, P),
+    region: () => (reg ||= regions(index, P, worldNormals(obj, geo), mirrored)),
+    shapes: new Map(), bakes: new Map(), own: undefined, fresh: null,
+  };
+}
 
-// cache: { key, treated: Map<index, BufferGeometry> } — treatments are the slow
-// part (drape smooths for dozens of iterations), so placement dials only re-project.
-export function wrapModel({ base, renderer, arts, s, cache, preview = false }) {
-  const report = { notes: new Set(), overlap: 0, baked: 0, parts: 0, tris: 0, textures: 0 };
+const pow2 = v => 2 ** Math.round(Math.log2(Math.max(1, v)));
+const keep2 = (map, key, make) => { // remember the last few projections, not every one ever tried
+  if (map.has(key)) return map.get(key);
+  if (map.size >= 2) { const [k, v] = map.entries().next().value; v.geo?.dispose(); map.delete(k); }
+  const v = make();
+  map.set(key, v);
+  return v;
+};
+
+// Which layout the bake lands in: the model's own when it is clean, a fresh one otherwise.
+// Stacked islands are only a problem when the painting differs between them, which under
+// NATIVE it never does.
+function layoutOf(part, baker, stackedOk) {
+  const layout = (corners, fresh) => {
+    const p = new Float32Array(part.index.length * 3);
+    for (let i = 0; i < part.index.length; i++) { p[i * 3] = corners[i * 2]; p[i * 3 + 1] = corners[i * 2 + 1]; }
+    return { corners, position: new THREE.BufferAttribute(p, 3), fresh };
+  };
+  if (part.own === undefined) {
+    part.own = uvProblem(part) ? null : layout(project(part, UNIT, { mode: 'native' }).uv, false);
+    if (part.own) {
+      const g = new THREE.BufferGeometry().setAttribute('position', part.own.position);
+      part.own.stacked = baker.overlap(g) > 0.03;
+      g.dispose();
+    }
+  }
+  if (part.own && (stackedOk || !part.own.stacked)) return part.own;
+  return (part.fresh ||= layout(makeAtlas(part).uv, true));
+}
+const UNIT = { center: new THREE.Vector3(), size: new THREE.Vector3(1, 1, 1), L: 1 };
+
+function bakeGeometry(part, layout, pr) {
+  const g = new THREE.BufferGeometry(), n = part.index.length, set = (k, a, s) => g.setAttribute(k, new THREE.BufferAttribute(a, s));
+  g.setAttribute('position', layout.position.clone());
+  set('proj', pr.uv, 2);
+  if (pr.tri) { set('pX', pr.tri.pX, 2); set('pY', pr.tri.pY, 2); set('pZ', pr.tri.pZ, 2); set('tw', pr.tri.w, 3); }
+  const ouv = new Float32Array(n * 2), ocol = new Float32Array(n * 4).fill(1), col = part.geo.attributes.color;
+  for (let i = 0; i < n; i++) {
+    const k = part.index[i];
+    if (part.uv) { ouv[i * 2] = part.uv[k * 2]; ouv[i * 2 + 1] = part.uv[k * 2 + 1]; }
+    if (col) for (let j = 0; j < col.itemSize; j++) ocol[i * 4 + j] = col.array[k * col.itemSize + j];
+  }
+  set('ouv', ouv, 2); set('ocol', ocol, 4);
+  return g;
+}
+
+// base: a prepared model. s: the settings, plus { place, partArt, artIndex }.
+export function wrapModel({ base, renderer, baker, arts, s, cache, preview = false, animated = false }) {
+  const report = { notes: new Set(), baked: 0, parts: 0, tris: 0 };
   const root = SkeletonUtils.clone(base);
   root.updateMatrixWorld(true);
-  const frame = modelFrame(root);
   const aniso = renderer.capabilities.getMaxAnisotropy();
-
-  const tkey = `${s.treatment}|${s.amount}`;
-  if (cache.key !== tkey) { cache.key = tkey; cache.treated = new Map(); }
-
   const meshes = [];
-  root.traverse(o => { if (o.isMesh) meshes.push(o); });
+  root.traverse(o => { if (o.isMesh) { o.userData.mtIndex = meshes.length; meshes.push(o); } });
   report.parts = meshes.length;
+  if (!cache.frame) cache.frame = modelFrame(meshes.map(m => worldPositions(m, m.geometry)));
+  const frame = cache.frame;
 
-  // texture budget: bake sizes follow each part's share of the surface
-  const wantsBake = s.bake || s.mode === 'triplanar';
-  const areas = wantsBake ? meshes.map(m => worldArea(m.geometry, m.matrixWorld)) : [];
-  const total = areas.reduce((x, y) => x + y, 0) || 1;
-  const budget = preview ? Math.min(512, s.size) : s.size;
-
-  const drapedObjs = [];
-  meshes.forEach((obj, i) => {
-    obj.userData.mtIndex = i;
-    const ai = s.partArt && s.partArt.has(i) ? s.partArt.get(i) : s.artIndex;
-    const art = arts[ai];
-    if (ai < 0 || !art) { report.tris += triCount(obj.geometry); return; } // this part keeps its own material
-
-    let treated = cache.treated.get(i);
-    if (!treated) {
-      treated = obj.geometry.clone();
-      if (s.treatment === 'drape') treated = drape(treated, s.amount);
-      else if (s.treatment === 'dissolve') treated = dissolveGeometry(treated, s.amount);
-      cache.treated.set(i, treated);
+  const tkey = s.treatment === 'skin' ? 'skin' : `${s.treatment}|${s.amount}`;
+  if (cache.key !== tkey) {
+    for (const p of cache.parts.values()) p.bakes.forEach(b => b.geo.dispose());
+    cache.parts.clear(); cache.key = tkey;
+  }
+  const budget = Math.max(4000, Math.min(200000, 1.2e6 / meshes.length));
+  const partOf = (i, obj) => {
+    if (cache.parts.has(i)) return cache.parts.get(i);
+    let geo = obj.geometry;
+    if (s.treatment !== 'skin') {
+      const M = restMatrix(obj);
+      geo = geo.clone();
+      geo = s.treatment === 'drape' ? drape(geo, s.amount, frame.L / (M.getMaxScaleOnAxis() || 1), budget) : dissolveGeometry(geo, s.amount, M, frame, budget);
     }
-    let geo = treated.clone();
-    const dissolving = s.treatment === 'dissolve';
+    const part = makePart(obj, geo);
+    cache.parts.set(i, part);
+    return part;
+  };
+
+  const jobs = meshes.map((obj, i) => {
+    const ai = s.partArt?.has(i) ? s.partArt.get(i) : s.artIndex;
+    return ai < 0 || !arts[ai] ? null : { obj, i, art: arts[ai], part: partOf(i, obj), orig: originalSurface(obj.material) };
+  });
+  const mixing = s.blend !== 'replace' || s.mix < 1;
+  const total = jobs.reduce((a, j) => a + (j ? j.part.area : 0), 0) || 1;
+  const sheet = preview ? Math.min(512, s.size) : s.size;
+  const dissolving = s.treatment === 'dissolve', shared = new Map();
+  if (s.mode === 'view' && !s.view) report.notes.add('noview');
+
+  for (const [i, job] of jobs.entries()) {
+    if (!job) { report.tris += triCount(meshes[i].geometry); continue; } // this part keeps its own material
+    const { obj, art, part, orig } = job;
     const artTex = dissolving ? dissolveTexOf(art, aniso) : art.tex;
-    const orig = originalSurface(obj.material);
-    let mode = s.mode;
-    if (mode === 'view' && !s.view) report.notes.add('noview');
-    const popts = { mode, axis: s.axis, fit: s.fit, aspect: art.aspect, place: s.place, view: s.view, flipV: s.flipV };
+    const popts = { mode: s.mode, axis: s.axis, fit: s.fit, aspect: art.aspect, view: s.view };
+    const pkey = [s.mode, s.axis, s.fit, art.aspect.toFixed(4), s.mode === 'view' && s.view ? s.view.matrix.elements.join() : ''].join('|');
+    const place = placement(s.place, art.aspect), cutout = orig.cut > 0 && !!orig.map;
+    const baking = s.bake && s.mode !== 'native' || s.mode === 'triplanar' || mixing || cutout;
+    if (s.mode === 'native' && !part.uv) report.notes.add('nouv');
 
-    let map = null, uvsKept = false, bakedCanvas = null;
-    if (mode !== 'native' && wantsBake) {
-      const ok = uvBakeable(geo, s.flipV);
-      if (ok.ok) {
-        if (s.flipV) {
-          const uv = geo.attributes.uv;
-          for (let k = 0; k < uv.count; k++) uv.setY(k, 1 - uv.getY(k));
-        }
-        const { geo: pg } = project(geo.clone(), obj.matrixWorld, frame, popts, 'proj');
-        const share = Math.sqrt((areas[i] || 0) / total);
-        const size = Math.max(256, Math.min(budget, pow2(budget * share)));
-        const mixOrig = orig && (s.blend !== 'replace' || s.mix < 1) && !s.flipV;
-        const { canvas, overlap } = bakeMesh(renderer, pg, {
-          size, art: artTex, triplanar: mode === 'triplanar',
-          orig: mixOrig ? { map: orig.map, color: orig.color } : null,
-          blend: s.blend, mix: s.mix, alpha: dissolving,
-        });
-        pg.dispose();
-        if (overlap > 0.03) report.notes.add('overlap');
-        report.overlap = Math.max(report.overlap, overlap);
-        bakedCanvas = canvas;
-        map = canvasTexture(canvas, { mime: dissolving ? 'image/png' : 'image/jpeg', anisotropy: aniso });
-        map.userData.mtOwned = true;   // made for this wrap only: dispose it with the wrap
-        map.wrapS = map.wrapT = THREE.ClampToEdgeWrapping;
-        uvsKept = true;
-        report.baked++;
-      } else {
-        report.notes.add(ok.why);
-        if (mode === 'triplanar') mode = 'box';
-      }
-    } else if (mode === 'triplanar') mode = 'box';
+    // the model's own maps keep reading its own UVs, moved to a second set when the
+    // painting needs the first
+    const relief = s.keep ? { ...orig } : null, wear = orig;
+    const kept = [relief?.normalMap, relief?.aoMap, s.finish === 'original' && (orig.roughnessMap || orig.metalnessMap)].filter(Boolean);
+    const from = kept.length && part.uv ? kept[0].channel : 0;
+    const usable = t => (t && part.uv && t.channel === from ? t : null);
 
-    if (!map) {
-      const r = project(geo, obj.matrixWorld, frame, { ...popts, mode }, 'uv');
-      geo = r.geo;
-      if (mode === 'native' && !treated.attributes.uv) report.notes.add('nouv');
-      // projection returns one vertex per corner; merge the corners that really are
-      // identical (same position, uv and normal), which changes nothing visually
-      if (!geo.index) {
-        try {
-          const before = geo.attributes.position.count;
-          const m = mergeVertices(geo, 1e-6);
-          if (m.attributes.position.count < before) geo = m;
-        } catch (err) { /* keep the unindexed geometry */ }
-      }
-      map = artTex;
-      uvsKept = mode === 'native' && !!treated.attributes.uv;
+    let geo, map, canvas = null, second = null; // second: the UV set the original maps read
+    const alpha = dissolving || cutout;
+    if (baking) {
+      const layout = layoutOf(part, baker, s.mode === 'native');
+      if (layout.fresh) report.notes.add('atlas');
+      const { geo: bg, tri } = keep2(part.bakes, pkey + layout.fresh, () => { const pr = project(part, frame, popts); return { geo: bakeGeometry(part, layout, pr), tri: !!pr.tri }; });
+      const size = Math.max(64, Math.min(sheet, pow2(sheet * Math.sqrt(part.area / total) * 1.15)));
+      canvas = baker.bake(bg, {
+        size, art: artTex, place, triplanar: tri, alpha, blend: s.blend, mix: s.mix,
+        orig: mixing || cutout ? orig : null,
+      });
+      map = canvasTexture(canvas, { mime: alpha ? 'image/png' : 'image/jpeg', anisotropy: aniso });
+      map.userData.mtOwned = true;       // made for this wrap only: disposed with it
+      map.wrapS = map.wrapT = THREE.ClampToEdgeWrapping;
+      report.baked++;
+      if (layout.fresh) {
+        geo = (part.atlasGeo ||= fromCorners(part.geo, layout.corners, { drop: ['color', 'tangent'], carry: { uv1: 'uv' + (from || '') } }));
+        second = 1;
+      } else { geo = part.geo; second = from; }
+    } else {
+      const shape = keep2(part.shapes, pkey + '|' + from, () => {
+        const pr = project(part, frame, popts);
+        const g = fromCorners(part.geo, pr.uv, { drop: ['color', 'tangent'], carry: { uv1: 'uv' + (from || '') } });
+        return { mesh: g, raw: g.attributes.uv.array };
+      });
+      geo = shape.mesh; map = artTex; second = 1;
+      geo = share(geo);
+      geo.setAttribute('uv', new THREE.BufferAttribute(placed(shape.raw, place), 2));
     }
-
-    if (s.keep && !uvsKept) report.notes.add('keep');
-    const keep = orig && (s.keep && uvsKept ? orig
-      : { ...orig, normalMap: null, roughnessMap: null, metalnessMap: null, aoMap: null });
+    if (geo === part.geo || geo === part.atlasGeo) geo = share(geo);
+    // COLOR_0 multiplies the base colour in every glTF viewer whether the material asks
+    // or not, so leaving it in tints the painting everywhere except this preview
+    geo.deleteAttribute('color');
+    const carried = kept.length > 0 && !!part.uv, tangents = geo.attributes.tangent && s.treatment === 'skin' && second === 0 && relief?.normalMap && !(s.impasto > 0);
+    const hadTangents = !!part.geo.attributes.tangent;
+    if (!tangents) geo.deleteAttribute('tangent');
+    for (const k of ['uv1', 'uv2', 'uv3']) if (!(carried && second > 0 && k === 'uv' + second)) geo.deleteAttribute(k);
 
     let normalMap = null;
     if (s.impasto > 0) {
-      if (bakedCanvas) {
-        normalMap = canvasTexture(impastoNormal(bakedCanvas), { srgb: false, anisotropy: aniso });
-        normalMap.userData.mtOwned = true;
-        report.textures++;
-      }
+      if (canvas) { normalMap = canvasTexture(impastoNormal(canvas), { srgb: false, anisotropy: aniso }); normalMap.userData.mtOwned = true; }
       else normalMap = impastoOf(art, aniso);
     }
-
-    obj.geometry = geo;
-    obj.material = makeSurface({
-      finish: resolveFinish(s.finish, s.treatment), map, keep,
-      normalMap, normalStrength: s.impasto * 1.6, alpha: dissolving,
-    });
-    if (bakedCanvas) report.textures++;
-    report.tris += triCount(geo);
-    if (s.treatment === 'drape') drapedObjs.push(obj);
-  });
-
-  // cords go on the largest draped mesh only: one bundle, not one per part
-  if (drapedObjs.length) {
-    let biggest = drapedObjs[0], bv = -1;
-    for (const o of drapedObjs) {
-      o.geometry.computeBoundingBox();
-      const z = o.geometry.boundingBox.getSize(new THREE.Vector3());
-      const v = z.x * z.y * z.z;
-      if (v > bv) { bv = v; biggest = o; }
+    const at = t => (usable(t) ? cache.onChannel(t, second) : null);
+    if (relief) {
+      relief.normalMap = at(orig.normalMap); relief.aoMap = at(orig.aoMap);
+      // without tangents three derives them from v-down UVs, which turns green over
+      if (hadTangents && !tangents && relief.normalScale) relief.normalScale.y *= -1;
     }
-    const cordMat = new THREE.MeshPhysicalMaterial({ color: 0x2d2b28, roughness: 0.9, sheen: 0.6, sheenRoughness: 0.7 });
-    cordMat.name = 'MTexture_cord';
-    cords(biggest.geometry).forEach((cg, k) => {
-      const m = new THREE.Mesh(cg, cordMat);
-      m.name = 'MTexture_cord_' + k;
-      m.userData.mtCord = true;
-      biggest.add(m);
-    });
+    const spec = {
+      finish: resolveFinish(s.finish, s.treatment), map, orig, relief, alpha, normalMap, normalStrength: s.impasto * 1.6,
+      wear: { roughnessMap: at(wear.roughnessMap), metalnessMap: at(wear.metalnessMap) },
+    };
+    // parts that would get identical materials share one: fewer programs, smaller files
+    const plain = !canvas && !kept.length && spec.finish !== 'original', skey = `${art.tex.uuid}|${orig.side}`;
+    obj.material = plain && shared.get(skey) || makeSurface(spec);
+    if (plain) shared.set(skey, obj.material);
+    obj.geometry = geo;
+    report.tris += triCount(geo);
   }
+
+  // cords go round the largest draped part only: one bundle, not one per part
+  if (s.treatment === 'drape' && !animated) {
+    let big = null, bv = -1;
+    for (const j of jobs) if (j) {
+      const z = new THREE.Box3().setFromArray(j.part.P).getSize(new THREE.Vector3()), v = Math.max(z.x, frame.L * 0.01) * Math.max(z.y, frame.L * 0.01) * Math.max(z.z, frame.L * 0.01);
+      if (v > bv) { bv = v; big = j; }
+    }
+    if (big) {
+      const mat = new THREE.MeshPhysicalMaterial({ color: 0x2d2b28, roughness: 0.9, sheen: 0.6, sheenRoughness: 0.7 });
+      mat.name = 'MTexture_cord';
+      const inv = root.matrixWorld.clone().invert();
+      (big.part.cords ||= cords(big.part.P)).forEach((cg, k) => {
+        const m = new THREE.Mesh(cg.clone().applyMatrix4(inv), mat);
+        m.name = 'MTexture_cord_' + k;
+        m.userData.mtCord = true;
+        root.add(m);
+      });
+    }
+  }
+  if (!preview) baker.trim();
   return { root, report, frame };
 }
 
-function triCount(geo) {
-  return Math.floor((geo.index ? geo.index.count : geo.attributes.position.count) / 3);
+// A new geometry over the same attribute arrays: cheap to make, safe to dispose.
+function share(geo) {
+  const g = new THREE.BufferGeometry();
+  g.name = geo.name;
+  for (const [k, a] of Object.entries(geo.attributes)) g.setAttribute(k, new THREE.BufferAttribute(a.array, a.itemSize, a.normalized));
+  for (const [k, l] of Object.entries(geo.morphAttributes)) g.morphAttributes[k] = l.map(a => new THREE.BufferAttribute(a.array, a.itemSize, a.normalized));
+  g.morphTargetsRelative = geo.morphTargetsRelative;
+  if (geo.index) g.setIndex(new THREE.BufferAttribute(geo.index.array, 1));
+  return g;
 }
